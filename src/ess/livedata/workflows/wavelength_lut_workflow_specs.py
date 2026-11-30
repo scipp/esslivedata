@@ -74,10 +74,22 @@ class TimeResolution(pydantic.BaseModel):
         return sc.scalar(self.value, unit=self.unit.value)
 
 
-class MaxWavelength(pydantic.BaseModel):
-    """Longest wavelength of the source neutrons that the lookup table covers."""
+class SourceWavelengthRange(pydantic.BaseModel):
+    """Wavelength range of the source neutrons that the lookup table covers.
 
-    value: float = pydantic.Field(
+    The table models the source pulse as uniform in wavelength over this range
+    and in emission time over ``SOURCE_EMISSION_TIME_MS``.
+    """
+
+    start: float = pydantic.Field(
+        default=0.001,
+        gt=0,
+        description=(
+            "Minimum wavelength in Å. Leave as is: raising it only removes fast "
+            "neutrons from the table."
+        ),
+    )
+    stop: float = pydantic.Field(
         default=15.0,
         gt=0,
         description=(
@@ -87,8 +99,23 @@ class MaxWavelength(pydantic.BaseModel):
         ),
     )
 
-    def get(self) -> sc.Variable:
-        return sc.scalar(self.value, unit='angstrom')
+    @pydantic.model_validator(mode='after')
+    def _start_below_stop(self) -> SourceWavelengthRange:
+        if self.start >= self.stop:
+            raise ValueError('start must be smaller than stop')
+        return self
+
+    def get(self) -> tuple[sc.Variable, sc.Variable]:
+        return (
+            sc.scalar(self.start, unit='angstrom'),
+            sc.scalar(self.stop, unit='angstrom'),
+        )
+
+
+#: Emission-time range of the source pulse assumed by the lookup table, in ms.
+#: Not a user parameter, since changing it changes the source model; stated in
+#: the description of :class:`SourceWavelengthRange`. Matches essreduce's default.
+SOURCE_EMISSION_TIME_MS = (0.0, 5.0)
 
 
 class SourceOffset(pydantic.BaseModel):
@@ -182,10 +209,16 @@ class WavelengthLutParams(pydantic.BaseModel):
         description='Resolution of the event-time-offset axis in the lookup table.',
         default_factory=TimeResolution,
     )
-    max_wavelength: MaxWavelength = pydantic.Field(
-        title='Maximum wavelength',
-        description='Longest wavelength the lookup table covers.',
-        default_factory=MaxWavelength,
+    source_wavelength_range: SourceWavelengthRange = pydantic.Field(
+        title='Source wavelength range',
+        description=(
+            'Wavelengths of the source neutrons that the lookup table covers. '
+            'Neutrons outside this range get no wavelength. The table assumes '
+            'neutrons are emitted between '
+            f'{SOURCE_EMISSION_TIME_MS[0]:g} and {SOURCE_EMISSION_TIME_MS[1]:g} ms '
+            'after the source pulse starts.'
+        ),
+        default_factory=SourceWavelengthRange,
     )
     cascade_bands: CascadeBands = pydantic.Field(
         title='Chopper cascade bands',

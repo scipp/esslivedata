@@ -33,7 +33,7 @@ At a reduced source rate, `event_time_zero` may still mark every tick of the 14 
 | `LIVEDATA_SOURCE_PULSE_STRIDE` | Number of 14 Hz ticks per source pulse, e.g. `14` for a 1 Hz source. Default `1` |
 | `LIVEDATA_SOURCE_PULSE_REFERENCE` | `event_time_zero` of any one beam pulse, as an ISO 8601 UTC date-time, e.g. `2026-11-30T08:00:00.0`. Required if the stride is above 1 |
 
-Event data are then rebinned to the beam pulses before they are processed, time-of-arrival ranges default to one source period, and the wavelength lookup table is built for it. The lookup table covers wavelengths up to 15 Å by default; at a reduced source rate slower neutrons can reach the detectors, so raise its *Maximum wavelength* parameter if they matter. Services fail at startup if the values are malformed. Changing them requires a restart of all services and the dashboard.
+Event data are then rebinned to the beam pulses before they are processed, time-of-arrival ranges default to one source period, and the wavelength lookup table is built for it. The lookup table covers wavelengths up to 15 Å by default; at a reduced source rate slower neutrons can reach the detectors, so raise the upper end of its *Source wavelength range* parameter if they matter. Services fail at startup if the values are malformed. Changing them requires a restart of all services and the dashboard.
 
 ## Dashboard Authentication
 
