@@ -22,6 +22,7 @@ from scippneutron.chopper import DiskChopper
 from structlog.testing import capture_logs
 
 from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_stream
+from ess.livedata.config.source_pulses import SourcePulses
 from ess.livedata.kafka.scipp_da00_compat import da00_to_scipp, scipp_to_da00
 from ess.livedata.workflows.wavelength_lut_workflow import (
     close_non_synced_disk_choppers_and_log,
@@ -129,10 +130,11 @@ def no_chopper_geometry(tmp_path: Path) -> Path:
     return path
 
 
-def _build_no_chopper_workflow(geom: Path):
+def _build_no_chopper_workflow(geom: Path, source_pulses: SourcePulses | None = None):
     """Build the LUT workflow against a chopper-free geometry file."""
     wf = create_wavelength_lut_workflow(
         params=_params(),
+        source_pulses=source_pulses or SourcePulses(),
         setpoint_keys={},
         nexus_filename=str(geom),
         detector_ranges=DETECTOR_RANGES,
@@ -201,6 +203,7 @@ class TestNoChopperWorkflow:
         params = _params()
         wf = create_wavelength_lut_workflow(
             params=params,
+            source_pulses=SourcePulses(),
             setpoint_keys={},
             nexus_filename=str(no_chopper_geometry),
             detector_ranges=DETECTOR_RANGES,
@@ -228,9 +231,27 @@ class TestNoChopperWorkflow:
             table.coords['time_resolution'], params.time_resolution.get()
         )
         assert_allclose(
-            table.coords['pulse_period'].to(unit='s'), params.pulse.get_period()
+            table.coords['pulse_period'].to(unit='s'), SourcePulses().period
         )
         assert int(table.coords['pulse_stride'].value) == params.pulse.stride
+
+    def test_table_spans_the_period_of_a_reduced_source_rate(
+        self, no_chopper_geometry: Path
+    ) -> None:
+        source_pulses = SourcePulses(
+            stride=14, reference=sc.datetime('2026-11-30T08:00:00', unit='ns')
+        )
+        wf = _build_no_chopper_workflow(no_chopper_geometry, source_pulses)
+        wf.accumulate(_trigger(), start_time=0, end_time=1)
+        table = wf.finalize()[DETECTOR_LUT_OUTPUT]
+
+        assert_allclose(
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1.0, unit='s')
+        )
+        assert int(table.coords['pulse_stride'].value) == 1
+        assert table.coords['event_time_offset'][-1].to(unit='s') >= sc.scalar(
+            1.0, unit='s'
+        )
 
     def test_clear_then_retrigger_produces_fresh_table(
         self, no_chopper_geometry: Path
@@ -261,6 +282,7 @@ def _run_chopper_workflow(
     keys = {name: make_chopper_setpoint_keys(name) for name in names}
     wf = create_wavelength_lut_workflow(
         params=params or _params(),
+        source_pulses=SourcePulses(),
         setpoint_keys=keys,
         nexus_filename=str(geom),
         detector_ranges=DETECTOR_RANGES,

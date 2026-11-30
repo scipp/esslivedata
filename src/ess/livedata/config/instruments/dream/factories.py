@@ -100,7 +100,11 @@ def setup_factories(instrument: Instrument) -> None:
         return TotalCounts(
             data.nanhist(
                 event_time_offset=sc.linspace(
-                    'event_time_offset', 0, 71_000_000, num=1000, unit='ns'
+                    'event_time_offset',
+                    0,
+                    instrument.source_pulses.period.to(unit='ns').value,
+                    num=1000,
+                    unit='ns',
                 ),
                 dim=data.dims,
             )

@@ -101,6 +101,13 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
 - **Transport** — the dashboard's backend selector: `none` (UI only, workflows
   stay pending), `fake` (in-process fake backend, no Kafka), `kafka` (real
   backend). Also the abstraction name in `dashboard/transport.py`.
+- **Source pulse pattern** — which ticks of the 14 Hz timing system carry a
+  source pulse: a stride (`14 Hz / source rate`) and the `event_time_zero` of
+  one beam pulse. `SourcePulses` (`config/source_pulses.py`) holds it per
+  deployment, read from the environment, as
+  `Instrument.source_pulses`; essreduce's `SourcePulsePattern` is built from it.
+  `ToNXevent_data` rebins event data to it, so downstream `event_time_zero`
+  marks source pulses even if the stream marks every tick.
 - **Run control** — `RunStart`/`RunStop` messages from the ESS filewriter topic
   (`core/message.py`), driving job schedule transitions.
 - **Heartbeat** — periodic (~2 s) status publication from each backend worker:

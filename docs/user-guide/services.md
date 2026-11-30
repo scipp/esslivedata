@@ -36,6 +36,13 @@ python -m ess.livedata.services.fake_detectors --instrument dummy
 python -m ess.livedata.services.fake_logdata --instrument dummy
 ```
 
+With the reduced-source-rate variables of the [deployment configuration](deployment.md#reduced-source-rate) set, the fake detectors and monitors send events from every `stride`-th tick only, with a tail into the following ticks.
+For example, to run the TBL stack at 1 Hz:
+
+```sh
+LIVEDATA_SOURCE_PULSE_STRIDE=14 LIVEDATA_SOURCE_PULSE_REFERENCE=2026-01-01T00:00:00 esslivedata-dev tbl
+```
+
 ## Example: Running the monitor data service
 
 Services can be found in `ess.livedata.services`.

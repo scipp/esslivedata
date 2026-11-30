@@ -28,6 +28,7 @@ from ess.livedata.kafka.sink import (
 )
 from ess.livedata.kafka.sink_serializers import Da00Serializer
 from ess.livedata.logging_config import configure_logging
+from ess.livedata.services.fake_source_pulses import FakeSourcePulses
 
 logger = structlog.get_logger(__name__)
 
@@ -68,10 +69,16 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
         """
         self._rng = np.random.default_rng()
         self._interval_ns = interval_ns
+        get_config(instrument)
         if num_monitors is None:
-            get_config(instrument)
             num_monitors = len(instrument_registry[instrument].monitors)
         self._num_monitors = max(1, min(10, num_monitors))  # Clamp between 1 and 10
+        source_pulses = instrument_registry[instrument].source_pulses
+        self._pulses = (
+            None
+            if source_pulses.stride == 1
+            else FakeSourcePulses(source_pulses, self._rng)
+        )
         self._bank_scales: dict[str, float] = {}
 
         nexus_data = (
@@ -108,7 +115,10 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
             }
 
         self._nexus_data = nexus_data
-        self._last_message_time = {name: time.time_ns() for name in monitor_names}
+        start = time.time_ns()
+        if self._pulses is not None:
+            start = self._pulses.next_tick_ns(start)
+        self._last_message_time = dict.fromkeys(monitor_names, start)
         self._offset = dict.fromkeys(monitor_names, 0)
 
     def _make_normal(self, mean: float, std: float, size: int) -> np.ndarray:
@@ -173,7 +183,13 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
                 value=ds,
             )
 
-        toa = self._make_normal(mean=int(1e6 * mean_ms), std=10_000_000, size=size)
+        toa = (
+            self._make_normal(mean=int(1e6 * mean_ms), std=10_000_000, size=size)
+            if self._pulses is None
+            else self._pulses.event_time_offsets(
+                etz_ns=timestamp.to_ns(), size=size, mean_ns=1e6 * mean_ms
+            )
+        )
         var = sc.array(dims=['time_of_arrival'], values=toa, unit='ns')
         return Message(
             timestamp=timestamp,

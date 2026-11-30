@@ -27,6 +27,7 @@ from .detector_downsampling import (
     is_reachable_resolution,
     resolve_downsampling,
 )
+from .source_pulses import SourcePulses
 from .stream import (
     NO_DEFAULT,
     AxisRange,
@@ -182,6 +183,11 @@ class Instrument:
     #: few microseconds at the default. Default 1 us is tight; loosen
     #: per-instrument once real readback noise is measured.
     chopper_delay_atol_ns: float = 1000.0
+    #: Which 14 Hz ticks carry a source pulse. The single source of truth for
+    #: rebinning event data to source pulses, the default time-of-arrival range
+    #: of the specs, and the wavelength lookup table. Read from the environment
+    #: of each process, see :mod:`~ess.livedata.config.source_pulses`.
+    source_pulses: SourcePulses = field(default_factory=SourcePulses.from_env)
     workflow_factory: WorkflowFactory = field(default_factory=WorkflowFactory)
     streams: dict[str, Stream] = field(default_factory=dict)
     source_metadata: dict[str, SourceMetadata] = field(default_factory=dict)
@@ -709,7 +715,8 @@ class Instrument:
         params:
             Params model, when the factory needs fields beyond the standard
             detector-view ones. Defaults to the model derived from
-            ``spectrum_view``.
+            ``spectrum_view``. Either way, its time-of-arrival edges default to
+            one period of :attr:`source_pulses`.
         device_outputs:
             Outputs of this view exposed to NICOS as derived devices. Pass
             :data:`~ess.livedata.config.device_contract.DETECTOR_VIEW_DEVICES`
@@ -723,11 +730,14 @@ class Instrument:
         :
             Handle for the registered spec.
         """
+        from ess.livedata.parameter_models import with_toa_edges_period
         from ess.livedata.workflows.detector_view_specs import (
             make_detector_view_outputs,
             make_detector_view_params,
         )
 
+        if params is None:
+            params = make_detector_view_params(spectrum_view=spectrum_view)
         return self.register_spec(
             group=group,
             service=service,
@@ -736,11 +746,7 @@ class Instrument:
             title=title,
             description=description,
             source_names=list(source_names),
-            params=(
-                make_detector_view_params(spectrum_view=spectrum_view)
-                if params is None
-                else params
-            ),
+            params=with_toa_edges_period(params, self.source_pulses.period),
             outputs=make_detector_view_outputs(
                 output_ndim,
                 output_template=output_template,
@@ -1024,6 +1030,7 @@ class Instrument:
 
             self._lut_components = attach_wavelength_lut_factory(
                 self._wavelength_lut_handle,
+                source_pulses=self.source_pulses,
                 choppers=self.choppers,
                 nexus_filename=str(get_nexus_geometry_filename(self.name)),
                 detectors=self.detector_names,

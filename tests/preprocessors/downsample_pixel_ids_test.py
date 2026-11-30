@@ -6,6 +6,7 @@ import scipp as sc
 from structlog.testing import capture_logs
 
 from ess.livedata.config.detector_downsampling import DetectorDownsampling
+from ess.livedata.config.source_pulses import SourcePulses
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.downsample_pixel_ids import (
     SOURCE_RESOLUTION,
@@ -383,7 +384,8 @@ class TestFixedSourceResolution:
         acc = make(
             512,
             inner=GroupByPixel(
-                ToNXevent_data(), sc.arange('detector_number', 512 * 512, unit=None)
+                ToNXevent_data(SourcePulses()),
+                sc.arange('detector_number', 512 * 512, unit=None),
             ),
             source_resolution=4096,
         )
@@ -407,7 +409,7 @@ class TestSourceResolutionCoord:
         grid = sc.arange('detector_number', target * target, unit=None)
         return make(
             target,
-            inner=GroupByPixel(ToNXevent_data(), grid),
+            inner=GroupByPixel(ToNXevent_data(SourcePulses()), grid),
             max_resolution=4096,
             clock=clock,
         )
@@ -449,7 +451,7 @@ class TestEquivalenceWithFoldAndConcat:
 
         # Reference: group at full resolution, fold, then merge the blocks.
         full_grid = sc.arange('detector_number', source * source, unit=None)
-        reference_acc = GroupByPixel(ToNXevent_data(), full_grid)
+        reference_acc = GroupByPixel(ToNXevent_data(SourcePulses()), full_grid)
         reference_acc.add(ts(), raw)
         reference = reference_acc.get()
         reference = reference.fold('detector_number', sizes={'x': source, 'y': source})
@@ -461,7 +463,9 @@ class TestEquivalenceWithFoldAndConcat:
 
         # Downsample the ids first, then group on the coarse grid.
         small_grid = sc.arange('detector_number', target * target, unit=None)
-        acc = make(target, inner=GroupByPixel(ToNXevent_data(), small_grid))
+        acc = make(
+            target, inner=GroupByPixel(ToNXevent_data(SourcePulses()), small_grid)
+        )
         acc.add(ts(), raw)
         result = acc.get().fold('detector_number', sizes={'x': target, 'y': target})
 

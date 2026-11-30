@@ -43,6 +43,7 @@ from ess.reduce.nexus.types import (
     NeutronSourcePosition,
     Position,
     RawChoppers,
+    SourcePulsePattern,
 )
 from ess.reduce.nexus.workflow import to_disk_choppers
 from ess.reduce.unwrap import GenericUnwrapWorkflow
@@ -60,6 +61,7 @@ from ess.reduce.unwrap.lut import (
 )
 
 from ..config.chopper import delay_setpoint_stream, speed_setpoint_stream
+from ..config.source_pulses import SourcePulses
 from ..config.stream import AxisRange
 from .lut_blocks import Range, one_block, pack_blocks
 from .lut_ranges import (
@@ -435,11 +437,17 @@ def make_monitor_lut(
     )
 
 
-def _build_pipeline(params: WavelengthLutParams) -> sciline.Pipeline:
+def _build_pipeline(
+    params: WavelengthLutParams, source_pulses: SourcePulses
+) -> sciline.Pipeline:
     wf = GenericUnwrapWorkflow(
         run_types=[AnyRun], monitor_types=[], wavelength_from='analytical'
     )
-    wf[PulsePeriod] = params.pulse.get_period()
+    # The workflow derives PulsePeriod from the pattern. Consumers receive event
+    # data rebinned to the same pattern by ToNXevent_data.
+    wf[SourcePulsePattern] = SourcePulsePattern(
+        stride=source_pulses.stride, reference=source_pulses.reference
+    )
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
@@ -474,6 +482,7 @@ def _make_workflow(
 def create_wavelength_lut_workflow(
     *,
     params: WavelengthLutParams,
+    source_pulses: SourcePulses,
     setpoint_keys: Mapping[str, ChopperSetpointKeys],
     nexus_filename: str,
     detector_ranges: Sequence[Range],
@@ -481,20 +490,22 @@ def create_wavelength_lut_workflow(
 ) -> Workflow:
     """Factory for the chopper-equipped wavelength lookup-table workflow.
 
-    ``setpoint_keys`` maps each chopper name to the context keys its setpoints
-    arrive on; the same keys must back the spec-scope ``ContextBinding``\\ s the
-    instrument declares. ``nexus_filename`` is the geometry artifact carrying
-    the static ``NXdisk_chopper`` groups (slit edges, radius, axle position)
-    and the ``NXmoderator`` (the neutron source); the pipeline loads both from
-    it. A configured chopper missing from the artifact surfaces as a
-    ``KeyError`` at recompute.
+    ``source_pulses`` is the instrument's source pulse pattern, which sets the
+    pulse period of the table. ``setpoint_keys`` maps each chopper name to the
+    context keys its setpoints arrive on; the same keys must back the
+    spec-scope ``ContextBinding``\\ s the instrument declares.
+    ``nexus_filename`` is the geometry artifact carrying the static
+    ``NXdisk_chopper`` groups (slit edges, radius, axle position) and the
+    ``NXmoderator`` (the neutron source); the pipeline loads both from it. A
+    configured chopper missing from the artifact surfaces as a ``KeyError`` at
+    recompute.
 
     ``detector_ranges`` and ``monitor_ranges`` are the flight-path ranges of the
     placeable components in each group; the group's table covers them as blocks.
     A group with no placeable component produces no table and no output: the
     only consumers are its components, and they bind nothing (ADR 0011).
     """
-    pipeline = _build_pipeline(params)
+    pipeline = _build_pipeline(params, source_pulses)
     pipeline[Filename[AnyRun]] = nexus_filename
     pipeline[NeutronSourceOffset] = params.source.get()
     pipeline.insert(_offset_neutron_source)
@@ -524,6 +535,7 @@ def _offset_neutron_source(
 def attach_wavelength_lut_factory(
     handle: SpecHandle,
     *,
+    source_pulses: SourcePulses,
     choppers: Sequence[str],
     nexus_filename: str,
     detectors: Sequence[str],
@@ -585,6 +597,7 @@ def attach_wavelength_lut_factory(
     def _factory(params: WavelengthLutParams) -> Workflow:
         return create_wavelength_lut_workflow(
             params=params,
+            source_pulses=source_pulses,
             setpoint_keys=setpoint_keys,
             nexus_filename=nexus_filename,
             detector_ranges=list(detector_ranges.values()),

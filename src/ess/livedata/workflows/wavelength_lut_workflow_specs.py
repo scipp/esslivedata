@@ -27,16 +27,14 @@ WAVELENGTH_BANDS_OUTPUT = 'chopper_cascade_bands'
 
 
 class Pulse(pydantic.BaseModel):
-    """Source pulse properties.
+    """Pulse stride, the number of source pulses per frame.
 
-    The unit of ``frequency`` is hardcoded to Hz: there is no realistic case
-    where a neutron-source pulse frequency would be expressed in kHz/MHz, so
-    we skip the dropdown and keep the model tight.
+    A stride above one describes pulse-skipping choppers. The source pulse
+    period is not a parameter: it is the instrument's
+    :attr:`~ess.livedata.config.instrument.Instrument.source_pulses`, which the
+    event data are rebinned to as well.
     """
 
-    frequency: float = pydantic.Field(
-        default=14.0, gt=0.0, description="Pulse frequency in Hz."
-    )
     auto_stride: bool = pydantic.Field(
         default=True,
         description=(
@@ -50,10 +48,6 @@ class Pulse(pydantic.BaseModel):
         ge=1,
         description="Pulse stride (used only when auto-detection is disabled).",
     )
-
-    def get_period(self) -> sc.Variable:
-        """Return the pulse period as a scipp scalar."""
-        return sc.scalar(1.0 / self.frequency, unit='s')
 
 
 class DistanceResolution(pydantic.BaseModel):
@@ -152,8 +146,8 @@ class WavelengthLutParams(pydantic.BaseModel):
     """User-facing parameters for the wavelength lookup-table workflow."""
 
     pulse: Pulse = pydantic.Field(
-        title='Source pulse',
-        description='Source pulse frequency and stride.',
+        title='Pulse stride',
+        description='Number of source pulses per frame.',
         default_factory=Pulse,
     )
     source: SourceOffset = pydantic.Field(

@@ -27,7 +27,7 @@ class ReductionPreprocessorFactory(JobBasedPreprocessorFactoryBase):
                     self._instrument.streams.get(key.name), name=key.name
                 )
             case StreamKind.MONITOR_EVENTS:
-                return ToNXevent_data()
+                return ToNXevent_data(self._instrument.source_pulses)
             case StreamKind.DETECTOR_EVENTS:
                 return make_detector_event_preprocessor(
                     self._instrument, key.name, group_by_pixel=self._group_by_pixel

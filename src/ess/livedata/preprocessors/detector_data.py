@@ -33,11 +33,12 @@ def make_detector_event_preprocessor(
     remapped onto the coarse grid first, so grouping sees only that grid and
     the full-resolution one is never materialized.
     """
-    inner: Accumulator
-    if group_by_pixel:
-        inner = GroupByPixel(ToNXevent_data(), instrument.get_detector_number(name))
-    else:
-        inner = ToNXevent_data()
+    events = ToNXevent_data(instrument.source_pulses)
+    inner: Accumulator = (
+        GroupByPixel(events, instrument.get_detector_number(name))
+        if group_by_pixel
+        else events
+    )
     downsampling = instrument.get_downsampling(name)
     if downsampling is None:
         return inner
