@@ -85,6 +85,8 @@ instrument.add_logical_view(
     ),
     source_names=['timepix3'],
     transform=name_image_dims,
+    # NeXus x points left when looking downstream.
+    reverse=('x',),
     roi_support=True,
     device_outputs=DETECTOR_VIEW_DEVICES,
 )

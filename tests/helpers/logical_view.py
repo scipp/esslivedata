@@ -29,9 +29,10 @@ def project_pixels(
     source_name:
         Detector bank the view is applied to.
     pixels:
-        1-D over ``detector_number``, in the order the events are grouped in. Every
-        coord other than ``detector_number`` must be a float coord along it, e.g.
-        lab-frame ``x``, ``y`` and ``z``.
+        Shaped as the detector's pixels are grouped by the detector view workflow,
+        e.g. 1-D over ``detector_number``, or the dims of the detector in the
+        geometry file. Every coord other than ``detector_number`` must be a float
+        coord with all of those dims, e.g. lab-frame ``x``, ``y`` and ``z``.
 
     Returns
     -------
@@ -46,11 +47,11 @@ def project_pixels(
     events = sc.DataArray(
         sc.ones(sizes=pixels.sizes, unit='counts'),
         coords={name: pixels.coords[name] for name in names},
-    ).rename_dims(detector_number='event')
+    ).flatten(to='event')
     binned = sc.DataArray(
         sc.bins(
-            begin=sc.arange(
-                'detector_number', pixels.sizes['detector_number'], unit=None
+            begin=sc.arange('event', events.sizes['event'], unit=None).fold(
+                'event', sizes=pixels.sizes
             ),
             dim='event',
             data=events,

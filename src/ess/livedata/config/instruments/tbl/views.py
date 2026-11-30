@@ -38,6 +38,11 @@ def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     already has the target shape here, so there is nothing left to fold or
     reduce -- unlike :func:`fold_image`, which pays for the full-resolution
     grid on every update whether one event arrived or a million.
+
+    The downsampled grid has dims ``(dim_1, dim_0)``, so the image is ``(y, x)``:
+    ``y`` is NeXus y and runs up, ``x`` is NeXus x. NeXus x points left when looking
+    downstream, so the view is registered with ``x`` reversed (``reverse`` in
+    ``specs.py``) to show the panel as seen from the sample.
     """
     return da.rename_dims({'dim_0': 'x', 'dim_1': 'y'})
 
@@ -84,23 +89,43 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
 
 
 def get_he3_detector_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
-    """Transform to rename dimensions to tube and pixel."""
-    return da.rename_dims(dim_0='tube', dim_1='pixel')
+    """Name the He3 bank's dims and put its tubes side by side.
+
+    A bank is 4 vertical tubes of 100 pixels each. The geometry file has dims
+    ``(dim_0, dim_1)`` = ``(tube, pixel)``, with ``pixel`` running up and tube 0 at
+    -x. The image is ``(pixel, tube)``, so pixels run up the screen and tubes across
+    it. NeXus x points left when looking downstream, so tube 0 is the rightmost
+    tube and the view is registered with ``tube`` reversed (``reverse`` in
+    ``specs.py``) to show the bank as seen from the sample.
+    """
+    return da.rename_dims(dim_0='tube', dim_1='pixel').transpose(['pixel', 'tube'])
 
 
-def identity(da: sc.DataArray, source_name: str) -> sc.DataArray:
-    """Identity transform (no-op)."""
-    return da
+def get_ngem_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
+    """Name the nGEM dims as two stacked ``(y, x)`` layers.
+
+    The geometry file has dims ``(dim_0, dim_1, dim_2)``: two layers along the
+    beam, then a 128x128 grid with ``dim_1`` along NeXus y from the top and
+    ``dim_2`` along NeXus x. The view sums the layers and is registered with both
+    ``y`` and ``x`` reversed (``reverse`` in ``specs.py``), so ``y`` runs up and
+    ``x`` runs from left to right looking downstream, NeXus x pointing left.
+
+    The geometry file places nGEM at z = -1 m, upstream of the sample, which looks
+    like a placeholder. The orientation assumes the detector faces the beam like
+    TBL's other detectors, seen from the sample looking downstream.
+    """
+    return da.rename_dims(dim_0='layer', dim_1='y', dim_2='x')
 
 
 def get_he3_spectrum(histogram: sc.DataArray) -> sc.DataArray:
     """Per-tube, per-pixel He3 spectra.
 
     A bank is 4 tubes of 100 pixels, small enough to publish without any spatial
-    reduction. The copy decouples the published result from the cumulative
-    accumulator's buffer, which the next update mutates in place.
+    reduction. The spectra are ordered by tube, then pixel, so each tube's pixels
+    are adjacent once flattened. The copy decouples the published result from the
+    cumulative accumulator's buffer, which the next update mutates in place.
     """
-    return histogram.copy()
+    return histogram.transpose(['tube', 'pixel', *histogram.dims[2:]]).copy()
 
 
 def get_multiblade_spectrum(histogram: sc.DataArray) -> sc.DataArray:

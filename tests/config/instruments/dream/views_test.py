@@ -20,6 +20,7 @@ from ess.livedata.config.instruments.dream.views import (
     logical_detector_number,
 )
 from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
+from tests.helpers.logical_view import project_pixels
 
 BANKS = [
     'mantle_detector',
@@ -197,14 +198,44 @@ def test_transforms_gather_pixels_into_logical_order(bank: str) -> None:
     np.testing.assert_array_equal(strip_view.values, expected_strip)
 
 
-def test_mantle_views_put_the_azimuth_on_y_and_strips_on_x() -> None:
-    bank = 'mantle_detector'
-    wire_view = get_wire_view(_raw(bank), bank).sum('strip')
-    strip_view = get_strip_view(_raw(bank), bank).sum(['counter', 'wire'])
-    front_layer = get_mantle_front_layer(_raw(bank), bank)
-    assert wire_view.dims == ('module/cassette/counter', 'wire')
-    assert strip_view.dims == ('module/cassette', 'strip')
-    assert front_layer.dims == ('module/cassette/counter', 'strip')
+@pytest.fixture(scope='module')
+def mantle_pixels(geometry: dict[str, sc.DataArray]) -> sc.DataArray:
+    """Mantle pixels with lab-frame ``x``, ``y``, ``z`` and cylinder radius ``r``."""
+    bank = geometry['mantle_detector'].rename_dims(pixel='detector_number')
+    position = bank.data
+    coords = {'x': position.fields.x, 'y': position.fields.y, 'z': position.fields.z}
+    coords['r'] = sc.sqrt(coords['x'] ** 2 + coords['y'] ** 2)
+    return sc.DataArray(
+        sc.ones(sizes=bank.sizes),
+        coords={'detector_number': bank.coords['detector_number'], **coords},
+    )
+
+
+def _increases_along(coord: sc.Variable, dim: str) -> bool:
+    """Whether ``coord`` increases along ``dim`` at every position of the other dims."""
+    return bool(np.all(np.diff(coord.values, axis=coord.dims.index(dim)) > 0))
+
+
+# Screen convention: dims[0] is vertical with index 0 at the bottom, dims[-1]
+# horizontal with index 0 at the left. Viewed from the sample, the mantle is a
+# cylinder wall around the beam: up is lab +y, and the strips run along the beam,
+# downstream (+z) to the right. In the wire view, wires run into the depth of the
+# detector, away from the beam axis, to the right.
+@pytest.mark.parametrize(
+    ('view', 'dims', 'right'),
+    [
+        ('mantle_front_layer', ('module/cassette/counter', 'strip'), 'z'),
+        ('wire_view', ('module/cassette/counter', 'wire'), 'r'),
+        ('strip_view', ('module/cassette', 'strip'), 'z'),
+    ],
+)
+def test_mantle_views_have_lab_up_on_top_and_downstream_or_depth_to_the_right(
+    mantle_pixels: sc.DataArray, view: str, dims: tuple[str, str], right: str
+) -> None:
+    projected = project_pixels('dream', view, 'mantle_detector', mantle_pixels)
+    assert projected.dims == dims
+    assert _increases_along(projected.coords['y'], dims[0])
+    assert _increases_along(projected.coords[right], dims[1])
 
 
 @pytest.mark.parametrize(

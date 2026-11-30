@@ -18,6 +18,11 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
     single plate. On ESTIA the plates are vertical and stacked horizontally, so
     strips run vertically.
 
+    In the geometry file ``geometry-estia-2026-11-18.nxs`` strip 0 is at the top
+    (+y), blade 0 at +x and wire 0 at the upstream end. The view is registered with
+    ``reverse=('strip',)``, so in the output strip 0 is at the bottom. Blade 0 stays
+    at +x, which is on the left looking downstream from the sample.
+
     The dimension order differs from TBL's fold of the same hardware, because the
     two geometry files enumerate ``detector_number`` differently: ESTIA runs wires
     fastest and strips slowest, TBL runs strips fastest and blades slowest. Both

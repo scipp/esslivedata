@@ -8,10 +8,16 @@ import numpy as np
 import pytest
 import scipp as sc
 import scippnexus as snx
+from ess.reduce.nexus.types import EmptyDetector, Filename, NeXusName, SampleRun
+from ess.reduce.nexus.workflow import GenericNeXusWorkflow
 from scipp.testing import assert_identical
 
 from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
+from tests.helpers.downsampled_pixels import downsampled_pixel_offsets
 from tests.helpers.logical_view import project_pixels
+
+# The views show each detector as seen from the sample, looking downstream along
+# the beam (+z). NeXus y points up and x points left, so screen-right is -x.
 
 
 # The geometry file carries no data, so scippnexus falls back to loading each
@@ -68,3 +74,52 @@ def test_multiblade_detector_number_matches_documented_formula(multiblade) -> No
     blade, wire, strip = np.indices((14, 32, 64))
     expected = 1 + 2048 * (13 - blade) + 64 * (31 - wire) + strip
     np.testing.assert_array_equal(multiblade.coords['detector_number'].values, expected)
+
+
+def _lab_positions(source_name: str) -> sc.DataArray:
+    """Lab-frame pixel positions of a detector bank, in the geometry file's shape."""
+    workflow = GenericNeXusWorkflow(run_types=[SampleRun], monitor_types=[])
+    workflow[Filename[SampleRun]] = get_nexus_geometry_filename('tbl')
+    workflow[NeXusName[snx.NXdetector]] = source_name
+    detector = workflow.compute(EmptyDetector[SampleRun])
+    position = detector.coords['position']
+    return sc.DataArray(
+        sc.ones(sizes=detector.sizes),
+        coords={
+            'detector_number': detector.coords['detector_number'],
+            'x': position.fields.x,
+            'y': position.fields.y,
+        },
+    )
+
+
+def _assert_image_upright_as_seen_from_sample(image: sc.DataArray) -> None:
+    vertical, horizontal = image.dims
+    assert np.all(np.diff(image.coords['y'].mean(horizontal).values) > 0)
+    assert np.all(np.diff(image.coords['x'].mean(vertical).values) < 0)
+
+
+def test_timepix3_image_is_upright_as_seen_from_sample() -> None:
+    image = project_pixels(
+        'tbl',
+        'tbl_detector_timepix3',
+        'timepix3',
+        downsampled_pixel_offsets('tbl', 'timepix3'),
+    )
+    assert image.dims == ('y', 'x')
+    _assert_image_upright_as_seen_from_sample(image)
+
+
+@pytest.mark.parametrize('source_name', ['he3_bank_0', 'he3_bank_1'])
+def test_he3_image_is_upright_as_seen_from_sample(source_name: str) -> None:
+    image = project_pixels(
+        'tbl', 'he3_detector_view', source_name, _lab_positions(source_name)
+    )
+    assert image.dims == ('pixel', 'tube')
+    _assert_image_upright_as_seen_from_sample(image)
+
+
+def test_ngem_image_is_upright_as_seen_from_sample() -> None:
+    image = project_pixels('tbl', 'ngem_detector_view', 'ngem', _lab_positions('ngem'))
+    assert image.dims == ('y', 'x')
+    _assert_image_upright_as_seen_from_sample(image)
