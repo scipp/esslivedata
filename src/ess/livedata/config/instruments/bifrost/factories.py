@@ -51,9 +51,9 @@ def setup_factories(instrument: Instrument) -> None:
         Filename,
         NeXusData,
         SampleRun,
+        SourcePulsePattern,
     )
     from ess.reduce.uncertainty import UncertaintyBroadcastMode
-    from ess.reduce.unwrap import PulsePeriod
     from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold
     from ess.spectroscopy.types import (
         ElasticMonitor,
@@ -119,9 +119,9 @@ def setup_factories(instrument: Instrument) -> None:
         workflow = BifrostQCutWorkflow()
         workflow[Filename[SampleRun]] = str(get_nexus_geometry_filename('bifrost'))
         workflow.insert(detector_lookup_table)
-        # BifrostQCutWorkflow sets the period of a 14 Hz source as a parameter,
-        # which takes precedence over deriving it from the source pulse pattern.
-        workflow[PulsePeriod] = instrument.source_pulses.period
+        # The workflow would otherwise read the pattern from the timing log of the
+        # file, which the geometry artifact lacks. PulsePeriod derives from it.
+        workflow[SourcePulsePattern[SampleRun]] = instrument.source_pulses.to_pattern()
         # BifrostQCutWorkflow looks up the detector threshold under the hardcoded
         # key 'detector' (NeXusDetectorName('detector')).
         workflow[LookupTableRelativeErrorThreshold] = {'detector': float('inf')}

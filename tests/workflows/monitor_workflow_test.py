@@ -798,7 +798,7 @@ def _streamed_lut(filename) -> sc.DataArray:
     from ess.livedata.workflows.lut_blocks import pack_blocks
 
     return pack_blocks(
-        [load_lookup_table_from_file(str(filename), SourcePulsePattern())]
+        [load_lookup_table_from_file(str(filename), SourcePulsePattern().period)]
     )
 
 
