@@ -7,7 +7,15 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipp as sc
-from ess.reduce.nexus import rebin_to_source_pulses
+from ess.reduce.nexus import GenericNeXusWorkflow
+from ess.reduce.nexus.types import (
+    LoadedNeXusData,
+    NeXusData,
+    SampleRun,
+    SourcePulsePattern,
+)
+from sciline.scheduler import NaiveScheduler
+from scippnexus import NXdetector, NXmonitor
 from streaming_data_types import eventdata_ev44
 
 from ess.livedata.config.source_pulses import SourcePulses
@@ -131,11 +139,12 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
 ):
     """Accumulate event messages into the NXevent_data layout.
 
-    Each message becomes one bin along ``event_time_zero`` (ETZ). At a reduced
-    source rate the bins are then merged into source pulses with
-    :func:`ess.reduce.nexus.rebin_to_source_pulses`, so ETZ marks source pulses
-    and ``event_time_offset`` spans the full source period, as essreduce expects
-    of ``NeXusData``.
+    Each message becomes one bin along ``event_time_zero`` (ETZ), as
+    ``LoadedNeXusData`` of a file would have it. The result is ``NeXusData``,
+    computed by essreduce's :func:`~ess.reduce.nexus.GenericNeXusWorkflow` from
+    that. At a reduced source rate the workflow merges the bins into source
+    pulses, so ETZ marks source pulses and ``event_time_offset`` spans the full
+    source period.
 
     Parameters
     ----------
@@ -145,7 +154,11 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
     """
 
     def __init__(self, source_pulses: SourcePulses) -> None:
-        self._source_pulses = source_pulses
+        self._workflow = GenericNeXusWorkflow(
+            run_types=[SampleRun], monitor_types=[NXmonitor]
+        )
+        self._workflow[SourcePulsePattern] = source_pulses.to_pattern()
+        self._component: type | None = None
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []
         self._epoch = sc.epoch(unit='ns')
@@ -160,6 +173,10 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             raise ValueError(f"Expected unit 'ns', got '{data.unit}'")
         if self._have_event_id is None:
             self._have_event_id = isinstance(data, DetectorEvents)
+            self._component = NXdetector if self._have_event_id else NXmonitor
+            # Keep only the subgraph between the input and the target: building
+            # the task graph of the full workflow costs ~5 ms per get().
+            self._workflow = self._workflow[NeXusData[self._component, SampleRun]]
             self._toa_buf = _ScippBackedBuffer(dtype='int32', unit='ns')
             if self._have_event_id:
                 self._pid_buf = _ScippBackedBuffer(dtype='int32', unit=None)
@@ -215,12 +232,10 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             dims=['event_time_zero'], values=self._timestamps, unit='ns', dtype='int64'
         )
         self.clear()
-        if self._source_pulses.stride == 1:
-            return binned
-        return rebin_to_source_pulses(
-            binned,
-            stride=self._source_pulses.stride,
-            reference=self._source_pulses.reference,
+        self._workflow[LoadedNeXusData[self._component, SampleRun]] = binned
+        # Dask's threaded scheduler adds ~2 ms of latency for a graph this small.
+        return self._workflow.compute(
+            NeXusData[self._component, SampleRun], scheduler=NaiveScheduler()
         )
 
     def release_buffers(self) -> None:
