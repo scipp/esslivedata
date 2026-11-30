@@ -25,6 +25,15 @@ class GroupByPixel[Events: (DetectorEvents, MonitorEvents)](
     This allows pixel grouping to happen once in the preprocessor rather than
     independently in every downstream workflow that consumes the same source.
 
+    The grouping order is shared by every workflow on the source, and those
+    that read geometry (geometric projections, wavelength views, reductions)
+    attach pixel positions by array position, in the geometry file's order.
+    ``detector_number`` must therefore be in that order; the idempotent
+    ``group_event_data`` patch raises otherwise. Views that want a different
+    order reorder after grouping (see ``reverse`` in
+    ``Instrument.add_logical_view``). Grouping by a permuted order would also
+    cost more: about 2x for 0.5M pixels and 10x for 12M pixels.
+
     Parameters
     ----------
     inner:

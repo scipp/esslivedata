@@ -777,6 +777,14 @@ class Instrument:
         Parameters other than those below are as for
         :meth:`register_detector_view`, which registers the spec.
 
+        A 2D output is plotted with ``dims[0]`` vertical and ``dims[-1]``
+        horizontal, index 0 at the bottom left. Orient the image as the detector
+        is seen from the sample: lab +y up, and for a forward detector (looking
+        downstream) screen-right is lab -x, since NeXus x points left. Geometry
+        files often number pixels from the top or from +x, so check each axis
+        against the file's pixel positions (``tests/helpers/logical_view.py``)
+        and fix directions with ``reverse``, not in ``transform``.
+
         Parameters
         ----------
         transform:
@@ -795,10 +803,9 @@ class Instrument:
         reverse:
             Output dimension(s) whose order is reversed, applied after the
             ``reduction_dim`` sum: for all sources, or as a mapping from source name
-            to dims for sources that differ. Use it to orient the image (index 0 is
-            at the bottom or left of the plot) rather than reversing in
-            ``transform``: here it costs only the output's bin indices per batch,
-            in ``transform`` every input pixel's.
+            to dims for sources that differ. It costs only the output's bin
+            indices per batch, while reversing in ``transform`` would cost every
+            input pixel's.
         wavelength:
             Offer wavelength mode in addition to TOA. The view then takes its
             pixels, and their positions, from the instrument's geometry file
