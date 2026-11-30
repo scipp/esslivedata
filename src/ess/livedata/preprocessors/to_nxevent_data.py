@@ -157,7 +157,7 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
         self._workflow = GenericNeXusWorkflow(
             run_types=[SampleRun], monitor_types=[NXmonitor]
         )
-        self._workflow[SourcePulsePattern] = source_pulses.to_pattern()
+        self._workflow[SourcePulsePattern[SampleRun]] = source_pulses.to_pattern()
         self._component: type | None = None
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []

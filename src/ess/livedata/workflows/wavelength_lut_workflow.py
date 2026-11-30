@@ -150,7 +150,7 @@ def _latest(container: sc.DataArray) -> sc.Variable:
 def close_non_synced_disk_choppers_and_log(
     choppers: DiskChoppers[AnyRun],
     active: ActiveDiskChoppers[AnyRun],
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
 ) -> FrameCompatibleDiskChoppers[AnyRun]:
     """essreduce's :func:`~ess.reduce.unwrap.lut.close_non_synced_disk_choppers`,
@@ -295,7 +295,7 @@ def build_disk_choppers_provider(
 
 
 def make_wavelength_bands_from_frames(
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
     params: ParamsKey,
@@ -392,7 +392,7 @@ def make_detector_lut(
     ranges: DetectorLtotalRanges,
     distance_resolution: DistanceResolution,
     time_resolution: TimeResolution,
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
 ) -> DetectorLut:
@@ -413,7 +413,7 @@ def make_monitor_lut(
     ranges: MonitorLtotalRanges,
     distance_resolution: DistanceResolution,
     time_resolution: TimeResolution,
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
 ) -> MonitorLut:
@@ -446,8 +446,9 @@ def _build_pipeline(
         run_types=[AnyRun], monitor_types=[], wavelength_from='analytical'
     )
     # The workflow derives PulsePeriod from the pattern. Consumers receive event
-    # data rebinned to the same pattern by ToNXevent_data.
-    wf[SourcePulsePattern] = source_pulses.to_pattern()
+    # data rebinned to the same pattern by ToNXevent_data. Without it, the workflow
+    # would read the pattern from the timing log of the geometry artifact.
+    wf[SourcePulsePattern[AnyRun]] = source_pulses.to_pattern()
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
