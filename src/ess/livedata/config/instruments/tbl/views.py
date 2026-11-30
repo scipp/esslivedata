@@ -7,9 +7,6 @@ These transforms are registered with the instrument via instrument.add_logical_v
 in specs.py.
 """
 
-import math
-
-import numpy as np
 import scipp as sc
 
 
@@ -45,18 +42,6 @@ def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     return da.rename_dims({'dim_0': 'x', 'dim_1': 'y'})
 
 
-_MULTIBLADE_SIZES = {'blade': 14, 'wire': 32, 'strip': 64}
-#: Positional indices (0-based) along the ``detector_number`` dim that reverse blade
-#: and wire. These are array positions, not detector_number values, which start at 1;
-#: see get_multiblade_view.
-_MULTIBLADE_ORDER = (
-    np.arange(math.prod(_MULTIBLADE_SIZES.values()))
-    .reshape(tuple(_MULTIBLADE_SIZES.values()))[::-1, ::-1, :]
-    .ravel()
-    .tolist()
-)
-
-
 def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
     """Fold detector_number into blade, wire, and strip dimensions.
 
@@ -71,11 +56,12 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
     counts up from the bottom, ``wire`` runs downstream along the beam, and
     ``strip`` runs from left to right. The geometry file numbers pixels with strip
     fastest and blade slowest, but with blade 0 at the top and wire 0 at the
-    downstream end, so both are reversed here. NeXus x points left when looking
-    downstream, so strip 0, at +x, is already the leftmost strip. The geometry file
-    carries no rotation; this orientation is implicit in its pixel offsets.
+    downstream end, so the view is registered with both reversed (``reverse`` in
+    ``specs.py``). NeXus x points left when looking downstream, so strip 0, at +x,
+    is already the leftmost strip. The geometry file carries no rotation; this
+    orientation is implicit in its pixel offsets.
 
-    Each cell of the view holds the pixel
+    Each cell of the registered view holds the pixel
 
     .. code-block:: text
 
@@ -94,14 +80,7 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
     pixel coordinate a function of exactly one axis is unique); neither should be
     changed to match the other.
     """
-    # Scipp has no negative slice step; one list index permutes all pixels at once.
-    # This runs on every batch and copies the events: about 2 ms per call, growing
-    # to about 10 ms at 10M events. Grouping the events in view order would avoid
-    # it, but the wavelength view takes pixel positions from the geometry file in
-    # file order, so the grouping order must stay the file's.
-    return da['detector_number', _MULTIBLADE_ORDER].fold(
-        dim='detector_number', sizes=_MULTIBLADE_SIZES
-    )
+    return da.fold(dim='detector_number', sizes={'blade': 14, 'wire': 32, 'strip': 64})
 
 
 def get_he3_detector_view(da: sc.DataArray, source_name: str) -> sc.DataArray:

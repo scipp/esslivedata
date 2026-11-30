@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections import UserDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ess.livedata.workflows.detector_view import (
+        LogicalViewConfig as ScilineLogicalViewConfig,
+    )
     from ess.livedata.workflows.detector_view_specs import SpectrumViewSpec
 
 import pydantic
@@ -88,6 +91,21 @@ class LogicalViewConfig:
     reduction_dim: str | list[str] | None = None
     spectrum_view: SpectrumViewSpec | None = None
     wavelength: bool = False
+    reverse: Sequence[str] | Mapping[str, Sequence[str]] = ()
+
+    def view_config(self) -> ScilineLogicalViewConfig:
+        """Return the detector-view workflow's configuration of this view."""
+        from ess.livedata.workflows.detector_view import (
+            LogicalViewConfig as ScilineLogicalViewConfig,
+        )
+
+        return ScilineLogicalViewConfig(
+            transform=self.transform,
+            reduction_dim=self.reduction_dim,
+            roi_support=self.roi_support,
+            spectrum_view=self.spectrum_view,
+            reverse=self.reverse,
+        )
 
 
 class InstrumentRegistry(UserDict[str, 'Instrument']):
@@ -746,6 +764,7 @@ class Instrument:
         output_ndim: int | None = None,
         output_template: sc.DataArray | None = None,
         reduction_dim: str | list[str] | None = None,
+        reverse: Sequence[str] | Mapping[str, Sequence[str]] = (),
         spectrum_view: SpectrumViewSpec | None = None,
         device_outputs: dict[str, str] | None = None,
         wavelength: bool = False,
@@ -773,6 +792,13 @@ class Instrument:
             Dimension(s) to sum over after applying transform. If specified,
             enables proper ROI support by tracking which input pixels contribute
             to each output pixel.
+        reverse:
+            Output dimension(s) whose order is reversed, applied after the
+            ``reduction_dim`` sum: for all sources, or as a mapping from source name
+            to dims for sources that differ. Use it to orient the image (index 0 is
+            at the bottom or left of the plot) rather than reversing in
+            ``transform``: here it costs only the output's bin indices per batch,
+            in ``transform`` every input pixel's.
         wavelength:
             Offer wavelength mode in addition to TOA. The view then takes its
             pixels, and their positions, from the instrument's geometry file
@@ -824,9 +850,17 @@ class Instrument:
                 reduction_dim=reduction_dim,
                 spectrum_view=spectrum_view,
                 wavelength=wavelength,
+                reverse=reverse,
             )
         )
         return handle
+
+    def get_logical_view(self, name: str) -> LogicalViewConfig:
+        """Return the configuration of the logical view registered as ``name``."""
+        for config in self._logical_views:
+            if config.name == name:
+                return config
+        raise KeyError(f"No logical view named '{name}' in {self.name}.")
 
     def register_spec(
         self,
@@ -949,18 +983,10 @@ class Instrument:
                 InstrumentDetectorSource,
                 NeXusDetectorSource,
             )
-            from ess.livedata.workflows.detector_view import (
-                LogicalViewConfig as ScilineLogicalViewConfig,
-            )
 
             for config in self._logical_views:
                 handle = self._logical_view_handles[config.name]
-                view_config = ScilineLogicalViewConfig(
-                    transform=config.transform,
-                    reduction_dim=config.reduction_dim,
-                    roi_support=config.roi_support,
-                    spectrum_view=config.spectrum_view,
-                )
+                view_config = config.view_config()
                 factory = DetectorViewFactory(
                     data_source=(
                         NeXusDetectorSource(self.nexus_file)

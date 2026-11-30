@@ -63,6 +63,7 @@ from .types import (
     LogicalTransform,
     ProjectionType,
     ReductionDim,
+    ReverseDims,
     SampleGeometry,
 )
 
@@ -212,6 +213,7 @@ def add_logical_projection(
     *,
     transform: Callable[[sc.DataArray], sc.DataArray] | None = None,
     reduction_dim: str | list[str] | None = None,
+    reverse_dims: tuple[str, ...] = (),
 ) -> None:
     """
     Configure the workflow for logical projection.
@@ -227,6 +229,8 @@ def add_logical_projection(
         Callable that reshapes detector data (fold/slice). If None, identity.
     reduction_dim:
         Dimension(s) to merge events over. None means no reduction.
+    reverse_dims:
+        Output dimensions whose order is reversed after the reduction.
     """
     # Add logical projector provider
     workflow.insert(make_logical_projector)
@@ -234,3 +238,4 @@ def add_logical_projection(
     # Set projection configuration
     workflow[LogicalTransform] = transform
     workflow[ReductionDim] = reduction_dim
+    workflow[ReverseDims] = reverse_dims

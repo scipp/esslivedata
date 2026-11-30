@@ -27,7 +27,14 @@ from ess.reduce.live.raw import (
     make_xy_plane_coords,
 )
 
-from .types import FlipX, LogicalTransform, ProjectionType, ReductionDim, ScreenMetadata
+from .types import (
+    FlipX,
+    LogicalTransform,
+    ProjectionType,
+    ReductionDim,
+    ReverseDims,
+    ScreenMetadata,
+)
 
 
 class Projector(Protocol):
@@ -198,7 +205,13 @@ class LogicalProjector:
     Projects events using logical reshape and optional reduction.
 
     Applies a transform function to reshape detector data (e.g., fold by panel/tube),
-    then optionally reduces dimensions by concatenating bins.
+    then optionally reduces dimensions by concatenating bins, then reverses the
+    order along ``reverse_dims``.
+
+    Reversing after the reduction touches only the bin indices of the output, so it
+    costs a fraction of a millisecond per batch whatever the event count. The same
+    reversal inside the transform would act on every input pixel, and scipp's
+    integer-array indexing would also copy every event.
 
     Parameters
     ----------
@@ -206,6 +219,9 @@ class LogicalProjector:
         Callable that reshapes detector data (fold/slice). If None, identity.
     reduction_dim:
         Dimension(s) to merge events over via bins.concat. None means no reduction.
+    reverse_dims:
+        Output dimensions whose order is reversed. They must not carry a dimension
+        coord, since reversing would then only reorder the coord, not the image.
     """
 
     def __init__(
@@ -213,9 +229,11 @@ class LogicalProjector:
         *,
         transform: Callable[[sc.DataArray], sc.DataArray] | None,
         reduction_dim: str | list[str] | None,
+        reverse_dims: tuple[str, ...] = (),
     ) -> None:
         self._transform = transform
         self._reduction_dim = reduction_dim
+        self._reverse_dims = reverse_dims
 
     def _get_output_dims(self, all_dims: tuple[str, ...]) -> list[str]:
         """Determine output dimensions after reduction."""
@@ -247,6 +265,17 @@ class LogicalProjector:
             transformed = self._transform(empty_detector)
 
         output_dims = self._get_output_dims(transformed.dims)
+        for dim in self._reverse_dims:
+            if dim not in output_dims:
+                raise ValueError(
+                    f"Cannot reverse '{dim}': not an output dim of the view "
+                    f"{tuple(output_dims)}."
+                )
+            if dim in transformed.coords:
+                raise ValueError(
+                    f"Cannot reverse '{dim}': it has a dimension coord, so the plot "
+                    "would place the data by the coord and undo the reversal."
+                )
 
         def get_bin_centers(dim: str) -> sc.Variable | None:
             coord = transformed.coords.get(dim)
@@ -288,7 +317,7 @@ class LogicalProjector:
             )
             result = result.bins.concat(dims_to_reduce)
 
-        return result
+        return _reverse(result, self._reverse_dims)
 
     def compute_weights(self, empty_detector: sc.DataArray) -> sc.DataArray:
         """
@@ -321,7 +350,45 @@ class LogicalProjector:
                 else list(self._reduction_dim)
             )
             ones = ones.sum(dims_to_reduce)
-        return ones
+        return _reverse(ones, self._reverse_dims)
+
+
+def _reverse(da: sc.DataArray, dims: tuple[str, ...]) -> sc.DataArray:
+    """Reverse the order of ``da`` along ``dims``.
+
+    Scipp has no negative strides, so dense arrays are copied in numpy. Binned data
+    gets reversed bin indices into the shared event buffer, without copying events.
+    """
+    if not dims:
+        return da
+
+    def flip(var: sc.Variable) -> sc.Variable:
+        axes = tuple(var.dims.index(dim) for dim in dims if dim in var.dims)
+        if not axes:
+            return var
+        if var.bins is not None:
+            constituents = var.bins.constituents
+            return sc.bins(
+                begin=flip(constituents['begin']),
+                end=flip(constituents['end']),
+                dim=constituents['dim'],
+                data=constituents['data'],
+                validate_indices=False,
+            )
+        return sc.array(
+            dims=var.dims,
+            values=np.flip(var.values, axes),
+            variances=None if var.variances is None else np.flip(var.variances, axes),
+            unit=var.unit,
+            dtype=var.dtype,
+        )
+
+    return sc.DataArray(
+        flip(da.data),
+        coords={name: flip(coord) for name, coord in da.coords.items()},
+        masks={name: flip(mask) for name, mask in da.masks.items()},
+        name=da.name,
+    )
 
 
 def make_geometric_projector(
@@ -376,6 +443,7 @@ def make_geometric_projector(
 def make_logical_projector(
     transform: LogicalTransform,
     reduction_dim: ReductionDim,
+    reverse_dims: ReverseDims,
 ) -> Projector:
     """
     Sciline provider: Create a logical projector.
@@ -386,10 +454,14 @@ def make_logical_projector(
         Callable that reshapes detector data (fold/slice). If None, identity.
     reduction_dim:
         Dimension(s) to merge events over. None means no reduction.
+    reverse_dims:
+        Output dimensions whose order is reversed.
 
     Returns
     -------
     :
         Projector configured for the specified logical transform.
     """
-    return LogicalProjector(transform=transform, reduction_dim=reduction_dim)
+    return LogicalProjector(
+        transform=transform, reduction_dim=reduction_dim, reverse_dims=reverse_dims
+    )

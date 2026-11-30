@@ -2,6 +2,7 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 """Tests for Sciline provider functions."""
 
+import numpy as np
 import pytest
 import scipp as sc
 from ess.reduce.nexus.types import NeXusTransformation, SampleRun
@@ -11,7 +12,7 @@ from ess.livedata.config.spectral_coords import (
     SPECTRAL_RANGE_HIGH_COORD,
     SPECTRAL_RANGE_LOW_COORD,
 )
-from ess.livedata.workflows.detector_view.projectors import make_logical_projector
+from ess.livedata.workflows.detector_view.projectors import LogicalProjector
 from ess.livedata.workflows.detector_view.providers import (
     accumulated_histogram,
     compute_detector_histogram,
@@ -77,7 +78,7 @@ class TestComputeDetectorHistogram:
 
         # Use LogicalProjector with a fold transform
         transform = make_logical_transform(4, 4)
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         screen_binned = projector.project_events(sc.values(data))
 
         result = compute_detector_histogram(
@@ -99,7 +100,7 @@ class TestComputeDetectorHistogram:
         bins = sc.linspace('event_time_offset', 0, 71_000_000, 11, unit='ns')
         transform = make_logical_transform(4, 4)
 
-        projector = make_logical_projector(transform=transform, reduction_dim='y')
+        projector = LogicalProjector(transform=transform, reduction_dim='y')
         screen_binned = projector.project_events(sc.values(data))
 
         result = compute_detector_histogram(
@@ -122,7 +123,7 @@ class TestComputeDetectorHistogram:
         bins = sc.linspace('time_of_arrival', 0, 71, 11, unit='ms')
 
         transform = make_logical_transform(4, 4)
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         screen_binned = projector.project_events(sc.values(data))
 
         result = compute_detector_histogram(
@@ -144,7 +145,7 @@ class TestComputeDetectorHistogram:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4)
         bins = sc.linspace('event_time_offset', 0, 71_000_000, 11, unit='ns')
         transform = make_logical_transform(4, 4)
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         screen_binned = projector.project_events(sc.values(data))
         geometry = sc.spatial.translation(value=[0.0, 0.0, 5.0], unit='m')
 
@@ -164,7 +165,7 @@ class TestComputeDetectorHistogram:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4)
         bins = sc.linspace('event_time_offset', 0, 71_000_000, 11, unit='ns')
         transform = make_logical_transform(4, 4)
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         screen_binned = projector.project_events(sc.values(data))
 
         result = compute_detector_histogram(
@@ -183,7 +184,7 @@ class TestComputeDetectorHistogram:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4)
         bins = sc.linspace('event_time_offset', 0, 71_000_000, 11, unit='ns')
         transform = make_logical_transform(4, 4)
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         screen_binned = projector.project_events(sc.values(data))
         sample = sc.vector([0.0, 0.0, 0.2], unit='m')
 
@@ -202,7 +203,7 @@ class TestComputeDetectorHistogram:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4)
         bins = sc.linspace('event_time_offset', 0, 71_000_000, 11, unit='ns')
         transform = make_logical_transform(4, 4)
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         screen_binned = projector.project_events(sc.values(data))
 
         result = compute_detector_histogram(
@@ -270,9 +271,7 @@ class TestLogicalProjector:
         empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
         transform = make_logical_transform(4, 4)
 
-        projector = make_logical_projector(
-            transform=transform, reduction_dim=reduction_dim
-        )
+        projector = LogicalProjector(transform=transform, reduction_dim=reduction_dim)
 
         metadata = projector.get_screen_metadata(empty_detector)
         assert list(metadata.coords.keys()) == expected_coords
@@ -286,7 +285,7 @@ class TestLogicalProjector:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4)
         transform = make_logical_transform(4, 4)
 
-        projector = make_logical_projector(transform=transform, reduction_dim=None)
+        projector = LogicalProjector(transform=transform, reduction_dim=None)
         result = projector.project_events(sc.values(data))
 
         assert 'y' in result.dims
@@ -300,7 +299,7 @@ class TestLogicalProjector:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4, n_events_per_pixel=10)
         transform = make_logical_transform(4, 4)
 
-        projector = make_logical_projector(transform=transform, reduction_dim='y')
+        projector = LogicalProjector(transform=transform, reduction_dim='y')
         result = projector.project_events(sc.values(data))
 
         # y dimension should be reduced
@@ -315,9 +314,7 @@ class TestLogicalProjector:
         data = make_fake_nexus_detector_data(y_size=4, x_size=4, n_events_per_pixel=10)
         transform = make_logical_transform(4, 4)
 
-        projector = make_logical_projector(
-            transform=transform, reduction_dim=['y', 'x']
-        )
+        projector = LogicalProjector(transform=transform, reduction_dim=['y', 'x'])
         result = projector.project_events(sc.values(data))
 
         # Both dimensions should be reduced - result is scalar with all events
@@ -325,6 +322,76 @@ class TestLogicalProjector:
         assert 'x' not in result.dims
         assert result.dims == ()
         assert result.bins.size().sum().value == 4 * 4 * 10
+
+    @pytest.mark.parametrize(
+        ('reduction_dim', 'reverse_dims'),
+        [(None, ('y',)), (None, ('y', 'x')), ('y', ('x',))],
+    )
+    def test_reverse_dims_reverses_output_order(self, reduction_dim, reverse_dims):
+        data = sc.values(make_fake_nexus_detector_data(y_size=3, x_size=4))
+        transform = make_logical_transform(3, 4)
+        plain = LogicalProjector(
+            transform=transform, reduction_dim=reduction_dim
+        ).project_events(data)
+
+        result = LogicalProjector(
+            transform=transform,
+            reduction_dim=reduction_dim,
+            reverse_dims=reverse_dims,
+        ).project_events(data)
+
+        assert result.sizes == plain.sizes
+        for index in np.ndindex(*plain.shape):
+            mirrored = tuple(
+                n - 1 - i if dim in reverse_dims else i
+                for dim, n, i in zip(plain.dims, plain.shape, index, strict=True)
+            )
+            at = dict(zip(plain.dims, index, strict=True))
+            assert sc.identical(
+                result[at], plain[dict(zip(plain.dims, mirrored, strict=True))]
+            )
+
+    def test_reverse_dims_reverses_dense_data(self):
+        # Dense data takes the path used for the pixel weights.
+        pixels = sc.DataArray(
+            sc.arange('detector_number', 12.0, unit='counts'),
+            coords={'detector_number': sc.arange('detector_number', 12, unit=None)},
+        )
+        projector = LogicalProjector(
+            transform=make_logical_transform(3, 4),
+            reduction_dim=None,
+            reverse_dims=('y',),
+        )
+        result = projector.project_events(pixels)
+        expected = np.arange(12.0).reshape(3, 4)[::-1]
+        np.testing.assert_array_equal(result.values, expected)
+        np.testing.assert_array_equal(
+            result.coords['detector_number'].values, expected.astype(int)
+        )
+
+    @pytest.mark.parametrize('reverse_dims', [('z',), ('y',)])
+    def test_reverse_dims_must_be_output_dims(self, reverse_dims):
+        empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
+        projector = LogicalProjector(
+            transform=make_logical_transform(4, 4),
+            reduction_dim='y',
+            reverse_dims=reverse_dims,
+        )
+        with pytest.raises(ValueError, match='not an output dim'):
+            projector.get_screen_metadata(empty_detector)
+
+    def test_reverse_dims_rejects_dim_with_coord(self):
+        empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
+
+        def transform(da: sc.DataArray) -> sc.DataArray:
+            folded = make_logical_transform(4, 4)(da)
+            return folded.assign_coords(y=sc.arange('y', 4.0, unit='m'))
+
+        projector = LogicalProjector(
+            transform=transform, reduction_dim=None, reverse_dims=('y',)
+        )
+        with pytest.raises(ValueError, match='dimension coord'):
+            projector.get_screen_metadata(empty_detector)
 
 
 class TestDetectorImageProviders:

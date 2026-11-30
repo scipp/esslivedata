@@ -154,6 +154,8 @@ instrument.add_logical_view(
     source_names=['multiblade'],
     wavelength=True,
     transform=get_multiblade_view,
+    # The geometry file numbers blade 0 at the top and wire 0 downstream.
+    reverse=('blade', 'wire'),
     # ROI geometries are rectangles and polygons on a 2D screen; this view is 3D.
     roi_support=False,
     output_ndim=3,

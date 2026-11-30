@@ -191,6 +191,7 @@ class DetectorViewFactory:
                     workflow,
                     transform=bound_transform,
                     reduction_dim=config.reduction_dim,
+                    reverse_dims=config.reverse_dims(source_name),
                 )
                 roi_support = config.roi_support
 
