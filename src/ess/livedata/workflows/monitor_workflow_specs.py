@@ -14,6 +14,7 @@ import scipp as sc
 from .. import parameter_models
 from ..config.device_contract import MONITOR_DEVICES
 from ..config.instrument import Instrument
+from ..config.source_pulses import SourcePulses
 from ..config.spectral_coords import (
     spectral_edges_template_coords,
     spectral_range_template_coords,
@@ -32,14 +33,6 @@ from .detector_view_specs import (
     TOAOnlyCoordinateModeSettings,
 )
 from .workflow_factory import SpecHandle
-
-_TOA_EDGES_DESCRIPTION = (
-    "Time of arrival (TOA) is the time elapsed since the most recent source "
-    "pulse. These edges define the histogram bins in TOA mode. The default "
-    f"range spans one pulse period of the 14 Hz ESS source "
-    f"(0 to {parameter_models.ESS_PULSE_PERIOD_MS} ms); events outside the "
-    "range are excluded from the histogram."
-)
 
 
 class MonitorDataParamsBase(pydantic.BaseModel, abc.ABC):
@@ -77,15 +70,10 @@ class _MonitorTOAFields(pydantic.BaseModel):
     so a both-modes model cannot silently inherit TOA as the answer.
     """
 
-    toa_edges: parameter_models.TOAEdges = pydantic.Field(
-        title="Time of Arrival Edges",
-        description=_TOA_EDGES_DESCRIPTION,
-        default=parameter_models.TOAEdges(
-            start=0.0,
-            stop=parameter_models.ESS_PULSE_PERIOD_MS,
-            num_bins=100,
-            unit=parameter_models.TimeUnit.MS,
-        ),
+    #: Specs registered by :func:`register_monitor_workflow_specs` replace this
+    #: default with one period of the instrument's source pulses.
+    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field(
+        SourcePulses().period
     )
     toa_range: parameter_models.TOARange = pydantic.Field(
         title="Time of Arrival Range",
@@ -311,7 +299,9 @@ def register_monitor_workflow_specs(
         description=description,
         source_names=source_names,
         aux_sources=aux_sources,
-        params=params,
+        params=parameter_models.with_toa_edges_period(
+            params, instrument.source_pulses.period
+        ),
         outputs=MonitorHistogramOutputs,
         # Every instrument's cumulative monitor total and histogram are NICOS
         # derived devices.

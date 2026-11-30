@@ -15,6 +15,7 @@ selection, the reassembly provider, or the gate.
 
 from __future__ import annotations
 
+import sys
 import uuid
 
 import numpy as np
@@ -25,12 +26,14 @@ from structlog.testing import capture_logs
 from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_stream
 from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
+from ess.livedata.config.models import ROI, Interval, RectangleROI
+from ess.livedata.config.source_pulses import REFERENCE_ENV_VAR, STRIDE_ENV_VAR
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.config.workflow_spec import JobId, WorkflowConfig
 from ess.livedata.core.context_outputs import ContextOutputExtractor
 from ess.livedata.core.job import JobData, JobReply, JobResult
 from ess.livedata.core.job_manager import JobFactory
-from ess.livedata.core.message import StreamKind
+from ess.livedata.core.message import StreamId, StreamKind
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.kafka.message_adapter import FakeKafkaMessage
 from ess.livedata.kafka.routes import RoutingAdapterBuilder
@@ -42,7 +45,12 @@ from ess.livedata.parameter_models import (
     WavelengthRange,
     WavelengthUnit,
 )
-from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
+from ess.livedata.preprocessors.data_reduction import ReductionPreprocessorFactory
+from ess.livedata.preprocessors.detector_data import (
+    DetectorPreprocessorFactory,
+    get_nexus_geometry_filename,
+)
+from ess.livedata.preprocessors.to_nxevent_data import DetectorEvents, MonitorEvents
 from ess.livedata.workflows.detector_view_specs import CoordinateModeSettings
 from ess.livedata.workflows.lut_blocks import block_ranges, select_block
 from ess.livedata.workflows.lut_ranges import component_ltotal_range
@@ -1155,3 +1163,241 @@ class TestBifrostQMap:
         q_map = result.data['q_map']
         assert sc.isfinite(q_map.data).all()
         assert q_map.sum().value > 0
+
+
+_TICK_NS = 1e9 / 14
+_ONE_HZ_STRIDE = 14
+_ONE_HZ_REFERENCE = '2026-11-30T08:00:00'
+
+
+@pytest.fixture(scope='module')
+def tbl_1hz() -> Instrument:
+    """TBL deployed at a 1 Hz source whose ETZ marks every 14 Hz tick.
+
+    The source pulse pattern is read from the environment when the instrument
+    module is imported, so this imports a second copy of TBL's modules with the
+    environment set. The registry and modules that other tests share are
+    restored afterwards.
+    """
+    import ess.livedata.config.instruments as instruments_package
+
+    package = f'{instruments_package.__name__}.tbl'
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(STRIDE_ENV_VAR, str(_ONE_HZ_STRIDE))
+        mp.setenv(REFERENCE_ENV_VAR, _ONE_HZ_REFERENCE)
+        mp.setattr(instrument_registry, 'data', {})
+        mp.delattr(instruments_package, 'tbl', raising=False)
+        for name in [m for m in sys.modules if m.startswith(package)]:
+            mp.delitem(sys.modules, name)
+        get_config('tbl')
+        instrument = instrument_registry['tbl']
+        instrument.load_factories()
+    assert instrument.source_pulses.stride == _ONE_HZ_STRIDE
+    return instrument
+
+
+def _reference_ns() -> int:
+    return int(sc.datetime(_ONE_HZ_REFERENCE, unit='ns').value.astype('int64'))
+
+
+def _scenario_b_batch(
+    instrument: Instrument,
+    stream: StreamId,
+    *,
+    toa_ns: np.ndarray,
+    pixel_id: np.ndarray | None = None,
+) -> sc.DataArray:
+    """Events arriving ``toa_ns`` after one beam pulse, through the preprocessor.
+
+    Labelled as at a 1 Hz source whose ETZ marks every 14 Hz tick: one message
+    per tick, carrying the events that arrive during it with event time offsets
+    relative to the tick, as the EFU sends them. The preprocessor is the one the
+    service builds.
+    """
+    factory = (
+        DetectorPreprocessorFactory(instrument=instrument)
+        if stream.kind == StreamKind.DETECTOR_EVENTS
+        else ReductionPreprocessorFactory(instrument=instrument)
+    )
+    preprocessor = factory.make_preprocessor(stream)
+    tick = (toa_ns // _TICK_NS).astype(int)
+    for k in range(_ONE_HZ_STRIDE):
+        selected = tick == k
+        offset = np.round(toa_ns[selected] - k * _TICK_NS).astype('int64')
+        events = (
+            MonitorEvents(time_of_arrival=offset, unit='ns')
+            if pixel_id is None
+            else DetectorEvents(
+                pixel_id=pixel_id[selected], time_of_arrival=offset, unit='ns'
+            )
+        )
+        preprocessor.add(
+            Timestamp.from_ns(_reference_ns() + round(k * _TICK_NS)), events
+        )
+    return preprocessor.get()
+
+
+def _assert_counts_after_first_tick(
+    histogram: sc.DataArray, toa_ns: np.ndarray
+) -> None:
+    """The histogram spans the second after the pulse and has every event that
+    arrived after the first tick, in the bins that start after it."""
+    edges = histogram.coords['time_of_arrival'].to(unit='ns', dtype='float64')
+    assert edges[-1].value >= 1e9
+    first = int(np.argmax(edges.values >= _TICK_NS))
+    late = histogram['time_of_arrival', first:].sum().value
+    assert late > 0
+    assert late == np.count_nonzero(toa_ns >= edges.values[first])
+
+
+@pytest.fixture(scope='module')
+def tbl_1hz_tables(tbl_1hz: Instrument) -> dict[str, sc.DataArray]:
+    parked = dict.fromkeys(tbl_1hz.choppers, 0.0)
+    return _ingest(tbl_1hz, _run_lut_job(tbl_1hz, delays={}, speeds=parked))
+
+
+class TestTblAtReducedSourceRate:
+    """Choppers parked, source at 1 Hz, ETZ on every 14 Hz tick (#1352)."""
+
+    #: Arrival times spread over the whole second after the pulse.
+    TOA_NS = np.linspace(1e6, 999e6, 400)
+
+    @pytest.mark.parametrize(
+        ('view', 'source_name', 'spectra'),
+        [
+            (
+                'he3_detector_view',
+                'he3_bank_0',
+                ['spectrum_view', 'roi_spectra_cumulative'],
+            ),
+            ('multiblade_detector_view', 'multiblade', ['spectrum_view']),
+            ('ngem_detector_view', 'ngem', ['roi_spectra_cumulative']),
+        ],
+    )
+    def test_toa_view_covers_the_full_source_period(
+        self, tbl_1hz: Instrument, view: str, source_name: str, spectra: list[str]
+    ) -> None:
+        params = _params_model(tbl_1hz, view)()
+        assert params.coordinate_mode.mode == 'toa'
+        assert params.toa_edges.get_edges()[-1].value == 1000.0
+        detector_number = tbl_1hz.get_detector_number(source_name).values.ravel()
+        pixel_id = np.resize(detector_number, len(self.TOA_NS)).astype('int32')
+        events = _scenario_b_batch(
+            tbl_1hz,
+            StreamId(kind=StreamKind.DETECTOR_EVENTS, name=source_name),
+            toa_ns=self.TOA_NS,
+            pixel_id=pixel_id,
+        )
+
+        job = _create_job(tbl_1hz, view, source_name, params)
+        context = tbl_1hz.bound_context_defaults(_spec_id(tbl_1hz, view), source_name)
+        # One rectangle around the whole image, for views that have ROIs.
+        for stream in context:
+            if stream.endswith('/roi_rectangle'):
+                context[stream] = ROI.to_concatenated_data_array(
+                    {
+                        0: RectangleROI(
+                            x=Interval(min=0, max=1e6, unit=None),
+                            y=Interval(min=0, max=1e6, unit=None),
+                        )
+                    }
+                )
+        reply, result = job.process(
+            JobData(
+                start_time=Timestamp.from_ns(0),
+                end_time=Timestamp.from_ns(1),
+                primary_data={source_name: events},
+                aux_data=context,
+            ),
+            finalize=True,
+        )
+
+        assert not reply.has_error, reply.error_message
+        assert result.error_message is None, result.error_message
+        # The NICOS total counts every event, not only those of the beam tick.
+        assert result.data['counts_total_cumulative'].value == len(self.TOA_NS)
+        for name in spectra:
+            _assert_counts_after_first_tick(result.data[name], self.TOA_NS)
+
+    def test_toa_monitor_covers_the_full_source_period(
+        self, tbl_1hz: Instrument
+    ) -> None:
+        events = _scenario_b_batch(
+            tbl_1hz,
+            StreamId(kind=StreamKind.MONITOR_EVENTS, name='beam_monitor_1'),
+            toa_ns=self.TOA_NS,
+        )
+        job = _create_job(tbl_1hz, 'monitor_histogram', 'beam_monitor_1')
+        reply, result = job.process(
+            JobData(
+                start_time=Timestamp.from_ns(0),
+                end_time=Timestamp.from_ns(1),
+                primary_data={'beam_monitor_1': events},
+                aux_data={},
+            ),
+            finalize=True,
+        )
+
+        assert not reply.has_error, reply.error_message
+        assert result.error_message is None, result.error_message
+        cumulative = result.data['cumulative']
+        assert cumulative.sum().value == len(self.TOA_NS)
+        _assert_counts_after_first_tick(cumulative, self.TOA_NS)
+
+    def test_lookup_table_spans_one_source_period(
+        self, tbl_1hz_tables: dict[str, sc.DataArray]
+    ) -> None:
+        for table in tbl_1hz_tables.values():
+            period = table.coords['pulse_period'].to(unit='s')
+            assert sc.allclose(period, sc.scalar(1.0, unit='s'))
+            assert int(table.coords['pulse_stride'].value) == 1
+
+    def test_wavelength_view_converts_events_after_the_beam_pulse(
+        self, tbl_1hz: Instrument, tbl_1hz_tables: dict[str, sc.DataArray]
+    ) -> None:
+        """Neutrons of known wavelength convert to it. Neutrons arriving in the
+        ticks after the beam tick have too long a flight time for any wavelength
+        the source emits, so they are dropped. Read relative to their own tick,
+        they would pass for fast neutrons."""
+        view, source_name = 'he3_detector_view', 'he3_bank_0'
+        wavelengths = np.repeat([2.5, 5.5, 9.5, 13.5], 10)
+        # Flight path of every he3_bank_0 pixel, within 2 cm.
+        ltotal = 16.007
+        signal_ns = 2.5e6 + ltotal * wavelengths / 3956.034 * 1e9
+        late_ns = np.arange(1, _ONE_HZ_STRIDE) * _TICK_NS + 20e6
+        toa_ns = np.concatenate([signal_ns, late_ns])
+        detector_number = tbl_1hz.get_detector_number(source_name).values.ravel()
+        events = _scenario_b_batch(
+            tbl_1hz,
+            StreamId(kind=StreamKind.DETECTOR_EVENTS, name=source_name),
+            toa_ns=toa_ns,
+            pixel_id=np.resize(detector_number, len(toa_ns)).astype('int32'),
+        )
+        params = _params_model(tbl_1hz, view)(
+            coordinate_mode=CoordinateModeSettings(mode='wavelength'),
+            wavelength_edges=WavelengthEdges(start=1.0, stop=15.0, num_bins=14),
+        )
+        job = _create_job(tbl_1hz, view, source_name, params)
+
+        reply, result = job.process(
+            JobData(
+                start_time=Timestamp.from_ns(0),
+                end_time=Timestamp.from_ns(1),
+                primary_data={source_name: events},
+                aux_data={
+                    **tbl_1hz.bound_context_defaults(
+                        _spec_id(tbl_1hz, view), source_name
+                    ),
+                    DETECTOR_STREAM: tbl_1hz_tables[DETECTOR_STREAM],
+                },
+            ),
+            finalize=True,
+        )
+
+        assert not reply.has_error, reply.error_message
+        assert result.error_message is None, result.error_message
+        assert result.data['counts_total_cumulative'].value == len(wavelengths)
+        spectrum = result.data['spectrum_view']
+        spectrum = spectrum.sum([dim for dim in spectrum.dims if dim != 'wavelength'])
+        expected = np.histogram(wavelengths, bins=np.arange(1.0, 16.0))[0]
+        np.testing.assert_array_equal(spectrum.values, expected)

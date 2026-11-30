@@ -17,7 +17,6 @@ from ess.livedata.config.spectral_coords import (
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.parameter_models import (
-    ESS_PULSE_PERIOD_MS,
     TimeUnit,
     TOAEdges,
     TOARange,
@@ -66,7 +65,7 @@ class TestMonitorDataParams:
         # Default coordinate mode is TOA
         assert params.coordinate_mode.mode == 'toa'
         assert params.toa_edges.start == 0.0
-        assert params.toa_edges.stop == ESS_PULSE_PERIOD_MS
+        assert params.toa_edges.stop == 71.43
         assert params.toa_edges.num_bins == 100
         assert params.toa_edges.unit == TimeUnit.MS
         # Ratemeter defaults
@@ -598,7 +597,24 @@ class TestRegisterMonitorWorkflowSpecs:
 
         factory = test_instrument.workflow_factory
         spec = factory[handle.workflow_id]
-        assert spec.params is MonitorDataParams
+        assert issubclass(spec.params, MonitorDataParams)
+
+    def test_toa_edges_default_to_one_source_pulse_period(self) -> None:
+        from ess.livedata.config.instrument import Instrument
+        from ess.livedata.config.source_pulses import SourcePulses
+
+        instrument = Instrument(
+            name='test_inst_reduced_rate',
+            monitors=['monitor_1'],
+            source_pulses=SourcePulses(
+                stride=14, reference=sc.datetime('2026-11-30T08:00:00', unit='ns')
+            ),
+        )
+        handle = register_monitor_workflow_specs(instrument, source_names=['monitor_1'])
+        params = instrument.workflow_factory[handle.workflow_id].params
+
+        assert params().toa_edges.stop == 1000.0
+        assert '0 to 1000 ms' in params.model_fields['toa_edges'].description
 
     def test_can_attach_factory_to_handle(self, test_instrument):
         """Test that we can attach the factory to the registered spec."""
@@ -776,11 +792,14 @@ def _streamed_lut(filename) -> sc.DataArray:
     The file is a stand-in for the streamed producer here: these tests are about
     the monitor workflow consuming a table, not about how it was computed.
     """
+    from ess.reduce.nexus.types import SourcePulsePattern
     from ess.reduce.unwrap.lut import load_lookup_table_from_file
 
     from ess.livedata.workflows.lut_blocks import pack_blocks
 
-    return pack_blocks([load_lookup_table_from_file(str(filename))])
+    return pack_blocks(
+        [load_lookup_table_from_file(str(filename), SourcePulsePattern())]
+    )
 
 
 # Sentinel so a test can request create_monitor_workflow's own reset_coord default

@@ -24,6 +24,17 @@ host-mounted directory must be writable by that identity. Deployments without
 outbound network access must pre-populate this cache before starting production
 workflows.
 
+## Reduced Source Rate
+
+At a reduced source rate, `event_time_zero` may still mark every tick of the 14 Hz timing system while only every `stride`-th tick carries a beam pulse. Set two variables, identically for every backend service and the dashboard of an instrument:
+
+| Variable | Value |
+|---|---|
+| `LIVEDATA_SOURCE_PULSE_STRIDE` | Number of 14 Hz ticks per source pulse, e.g. `14` for a 1 Hz source. Default `1` |
+| `LIVEDATA_SOURCE_PULSE_REFERENCE` | `event_time_zero` of any one beam pulse, as an ISO 8601 UTC date-time, e.g. `2026-11-30T08:00:00.0`. Required if the stride is above 1 |
+
+Event data are then rebinned to the beam pulses before they are processed, time-of-arrival ranges default to one source period, and the wavelength lookup table is built for it. Services fail at startup if the values are malformed. Changing them requires a restart of all services and the dashboard.
+
 ## Dashboard Authentication
 
 The dashboard supports OAuth login through an OpenID Connect provider such as PING. Without OAuth configured it runs **without any login**, which is intended for local development only. The published image sets `LIVEDATA_REQUIRE_LOGIN=1`, so it refuses to start without OAuth; set it to empty to run that image without login.

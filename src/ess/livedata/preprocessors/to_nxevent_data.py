@@ -7,8 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipp as sc
+from ess.reduce.nexus import rebin_to_source_pulses
 from streaming_data_types import eventdata_ev44
 
+from ess.livedata.config.source_pulses import SourcePulses
 from ess.livedata.core.preprocessor import Accumulator
 from ess.livedata.core.timestamp import Timestamp
 
@@ -127,7 +129,23 @@ class _WeightsBuffer:
 class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
     Accumulator[Events, sc.DataArray]
 ):
-    def __init__(self):
+    """Accumulate event messages into the NXevent_data layout.
+
+    Each message becomes one bin along ``event_time_zero`` (ETZ). At a reduced
+    source rate the bins are then merged into source pulses with
+    :func:`ess.reduce.nexus.rebin_to_source_pulses`, so ETZ marks source pulses
+    and ``event_time_offset`` spans the full source period, as essreduce expects
+    of ``NeXusData``.
+
+    Parameters
+    ----------
+    source_pulses:
+        Which 14 Hz ticks carry a source pulse. With a pulse on every tick the
+        bins are left as they are.
+    """
+
+    def __init__(self, source_pulses: SourcePulses) -> None:
+        self._source_pulses = source_pulses
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []
         self._epoch = sc.epoch(unit='ns')
@@ -197,7 +215,13 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             dims=['event_time_zero'], values=self._timestamps, unit='ns', dtype='int64'
         )
         self.clear()
-        return binned
+        if self._source_pulses.stride == 1:
+            return binned
+        return rebin_to_source_pulses(
+            binned,
+            stride=self._source_pulses.stride,
+            reference=self._source_pulses.reference,
+        )
 
     def release_buffers(self) -> None:
         """Signal that the result from the last :meth:`get` is no longer in use."""
