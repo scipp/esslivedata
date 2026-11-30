@@ -454,10 +454,9 @@ def _build_pipeline(
         wf[PulseStride[AnyRun]] = int(params.pulse.stride)
     wf[DistanceResolution] = params.distance_resolution.get()
     wf[TimeResolution] = params.time_resolution.get()
-    defaults = default_parameters()[SourceBounds]
     wf[SourceBounds] = SourceBounds(
-        time=defaults.time,
-        wavelength=(defaults.wavelength[0], params.max_wavelength.get()),
+        time=default_parameters()[SourceBounds].time,
+        wavelength=params.source_wavelength_range.get(),
     )
     wf[ParamsKey] = params
     # Per-component diagnostic evaluated at exact chopper distances, sidestepping

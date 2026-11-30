@@ -14,6 +14,8 @@ import pytest
 import scipp as sc
 import scippnexus as snx
 from ess.reduce.unwrap.lut import (
+    SourceBounds,
+    default_parameters,
     get_active_choppers,
     guess_pulse_stride_from_choppers,
 )
@@ -32,10 +34,12 @@ from ess.livedata.workflows.wavelength_lut_workflow import (
 from ess.livedata.workflows.wavelength_lut_workflow_specs import (
     CHOPPER_CASCADE_SOURCE,
     DETECTOR_LUT_OUTPUT,
+    SOURCE_EMISSION_TIME_MS,
     WAVELENGTH_BANDS_OUTPUT,
     CascadeBands,
     Pulse,
     SourceOffset,
+    SourceWavelengthRange,
     WavelengthLutParams,
 )
 
@@ -183,6 +187,29 @@ class TestSourceOffset:
 
     def test_negative_offset(self) -> None:
         assert SourceOffset(offset=-3.0).get().fields.z.value == -3.0
+
+
+class TestSourceWavelengthRange:
+    def test_defaults_match_essreduce(self) -> None:
+        bounds = default_parameters()[SourceBounds]
+        start, stop = SourceWavelengthRange().get()
+        assert_identical(start, bounds.wavelength[0].to(unit='angstrom'))
+        assert_identical(stop, bounds.wavelength[1].to(unit='angstrom'))
+
+    def test_stated_emission_time_matches_essreduce(self) -> None:
+        bounds = default_parameters()[SourceBounds]
+        assert tuple(t.to(unit='ms').value for t in bounds.time) == (
+            SOURCE_EMISSION_TIME_MS
+        )
+
+    @pytest.mark.parametrize(('start', 'stop'), [(15.0, 15.0), (20.0, 15.0)])
+    def test_rejects_start_not_below_stop(self, start: float, stop: float) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            SourceWavelengthRange(start=start, stop=stop)
+
+    def test_rejects_non_positive_start(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            SourceWavelengthRange(start=0.0)
 
 
 class TestNoChopperWorkflow:

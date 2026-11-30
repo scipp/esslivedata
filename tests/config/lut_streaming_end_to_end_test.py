@@ -59,7 +59,7 @@ from ess.livedata.workflows.wavelength_lut_workflow_specs import (
     DETECTOR_LUT_OUTPUT,
     LUT_STREAM_NAMES,
     MONITOR_LUT_OUTPUT,
-    MaxWavelength,
+    SourceWavelengthRange,
 )
 
 pytestmark = pytest.mark.slow
@@ -1259,7 +1259,7 @@ def _parked_tables(
     params = None
     if max_wavelength is not None:
         params = _params_model(instrument, 'wavelength_lut')(
-            max_wavelength=MaxWavelength(value=max_wavelength)
+            source_wavelength_range=SourceWavelengthRange(stop=max_wavelength)
         )
     return _ingest(
         instrument,
