@@ -54,9 +54,11 @@ from ess.reduce.unwrap.lut import (
     FrameCompatibleDiskChoppers,
     PulsePeriod,
     PulseStride,
+    SourceBounds,
     TimeResolution,
     _estimate_wavelength_by_polygon_centers,
     close_non_synced_disk_choppers,
+    default_parameters,
     make_wavelength_lut_from_polygons,
 )
 
@@ -445,15 +447,18 @@ def _build_pipeline(
     )
     # The workflow derives PulsePeriod from the pattern. Consumers receive event
     # data rebinned to the same pattern by ToNXevent_data.
-    wf[SourcePulsePattern] = SourcePulsePattern(
-        stride=source_pulses.stride, reference=source_pulses.reference
-    )
+    wf[SourcePulsePattern] = source_pulses.to_pattern()
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
         wf[PulseStride[AnyRun]] = int(params.pulse.stride)
     wf[DistanceResolution] = params.distance_resolution.get()
     wf[TimeResolution] = params.time_resolution.get()
+    defaults = default_parameters()[SourceBounds]
+    wf[SourceBounds] = SourceBounds(
+        time=defaults.time,
+        wavelength=(defaults.wavelength[0], params.max_wavelength.get()),
+    )
     wf[ParamsKey] = params
     # Per-component diagnostic evaluated at exact chopper distances, sidestepping
     # the table's distance resolution. Reuses the analytical ChopperFrameSequence.

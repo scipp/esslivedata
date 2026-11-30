@@ -17,8 +17,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import scipp as sc
+
+if TYPE_CHECKING:
+    from ess.reduce.nexus.types import SourcePulsePattern
 
 STRIDE_ENV_VAR = 'LIVEDATA_SOURCE_PULSE_STRIDE'
 REFERENCE_ENV_VAR = 'LIVEDATA_SOURCE_PULSE_REFERENCE'
@@ -65,6 +69,12 @@ class SourcePulses:
     def period(self) -> sc.Variable:
         """Time between consecutive source pulses."""
         return (self.stride / TICK_FREQUENCY).to(unit='s')
+
+    def to_pattern(self) -> SourcePulsePattern:
+        """The same pattern as essreduce's :class:`SourcePulsePattern`."""
+        from ess.reduce.nexus.types import SourcePulsePattern
+
+        return SourcePulsePattern(stride=self.stride, reference=self.reference)
 
     @classmethod
     def from_env(cls) -> SourcePulses:

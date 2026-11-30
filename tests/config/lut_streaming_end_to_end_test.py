@@ -59,6 +59,7 @@ from ess.livedata.workflows.wavelength_lut_workflow_specs import (
     DETECTOR_LUT_OUTPUT,
     LUT_STREAM_NAMES,
     MONITOR_LUT_OUTPUT,
+    MaxWavelength,
 )
 
 pytestmark = pytest.mark.slow
@@ -186,6 +187,7 @@ def _run_lut_job(
     *,
     delays: dict[str, float],
     speeds: dict[str, float] | None = None,
+    params=None,
 ):
     """Run the lookup-table job once and return its result.
 
@@ -194,7 +196,7 @@ def _run_lut_job(
     nanoseconds; the rest are zero.
     """
     speeds = speeds or {}
-    job = _create_job(instrument, 'wavelength_lut', CHOPPER_CASCADE_SOURCE)
+    job = _create_job(instrument, 'wavelength_lut', CHOPPER_CASCADE_SOURCE, params)
     aux = {}
     for chopper in instrument.choppers:
         aux[speed_setpoint_stream(chopper)] = _nxlog(
@@ -1250,10 +1252,83 @@ def _assert_counts_after_first_tick(
     assert late == np.count_nonzero(toa_ns >= edges.values[first])
 
 
+def _parked_tables(
+    instrument: Instrument, max_wavelength: float | None = None
+) -> dict[str, sc.DataArray]:
+    parked = dict.fromkeys(instrument.choppers, 0.0)
+    params = None
+    if max_wavelength is not None:
+        params = _params_model(instrument, 'wavelength_lut')(
+            max_wavelength=MaxWavelength(value=max_wavelength)
+        )
+    return _ingest(
+        instrument,
+        _run_lut_job(instrument, delays={}, speeds=parked, params=params),
+    )
+
+
 @pytest.fixture(scope='module')
 def tbl_1hz_tables(tbl_1hz: Instrument) -> dict[str, sc.DataArray]:
-    parked = dict.fromkeys(tbl_1hz.choppers, 0.0)
-    return _ingest(tbl_1hz, _run_lut_job(tbl_1hz, delays={}, speeds=parked))
+    return _parked_tables(tbl_1hz)
+
+
+@pytest.fixture(scope='module')
+def tbl_1hz_tables_40_angstrom(tbl_1hz: Instrument) -> dict[str, sc.DataArray]:
+    return _parked_tables(tbl_1hz, max_wavelength=40.0)
+
+
+#: Flight path of every he3_bank_0 pixel, within 2 cm.
+_HE3_LTOTAL_M = 16.007
+
+
+def _arrival_ns(wavelengths: np.ndarray) -> np.ndarray:
+    """Arrival time after the pulse at he3_bank_0, for emission at 2.5 ms."""
+    return 2.5e6 + _HE3_LTOTAL_M * wavelengths / 3956.034 * 1e9
+
+
+def _he3_wavelength_spectrum(
+    instrument: Instrument,
+    table: sc.DataArray,
+    *,
+    toa_ns: np.ndarray,
+    edges: WavelengthEdges,
+) -> tuple[int, sc.DataArray]:
+    """Events of he3_bank_0 arriving at ``toa_ns`` that get a wavelength, and
+    their wavelength spectrum."""
+    view, source_name = 'he3_detector_view', 'he3_bank_0'
+    detector_number = instrument.get_detector_number(source_name).values.ravel()
+    events = _scenario_b_batch(
+        instrument,
+        StreamId(kind=StreamKind.DETECTOR_EVENTS, name=source_name),
+        toa_ns=toa_ns,
+        pixel_id=np.resize(detector_number, len(toa_ns)).astype('int32'),
+    )
+    params = _params_model(instrument, view)(
+        coordinate_mode=CoordinateModeSettings(mode='wavelength'),
+        wavelength_edges=edges,
+    )
+    job = _create_job(instrument, view, source_name, params)
+    reply, result = job.process(
+        JobData(
+            start_time=Timestamp.from_ns(0),
+            end_time=Timestamp.from_ns(1),
+            primary_data={source_name: events},
+            aux_data={
+                **instrument.bound_context_defaults(
+                    _spec_id(instrument, view), source_name
+                ),
+                DETECTOR_STREAM: table,
+            },
+        ),
+        finalize=True,
+    )
+    assert not reply.has_error, reply.error_message
+    assert result.error_message is None, result.error_message
+    spectrum = result.data['spectrum_view']
+    return (
+        result.data['counts_total_cumulative'].value,
+        spectrum.sum([dim for dim in spectrum.dims if dim != 'wavelength']),
+    )
 
 
 class TestTblAtReducedSourceRate:
@@ -1359,45 +1434,40 @@ class TestTblAtReducedSourceRate:
         ticks after the beam tick have too long a flight time for any wavelength
         the source emits, so they are dropped. Read relative to their own tick,
         they would pass for fast neutrons."""
-        view, source_name = 'he3_detector_view', 'he3_bank_0'
         wavelengths = np.repeat([2.5, 5.5, 9.5, 13.5], 10)
-        # Flight path of every he3_bank_0 pixel, within 2 cm.
-        ltotal = 16.007
-        signal_ns = 2.5e6 + ltotal * wavelengths / 3956.034 * 1e9
         late_ns = np.arange(1, _ONE_HZ_STRIDE) * _TICK_NS + 20e6
-        toa_ns = np.concatenate([signal_ns, late_ns])
-        detector_number = tbl_1hz.get_detector_number(source_name).values.ravel()
-        events = _scenario_b_batch(
+        total, spectrum = _he3_wavelength_spectrum(
             tbl_1hz,
-            StreamId(kind=StreamKind.DETECTOR_EVENTS, name=source_name),
-            toa_ns=toa_ns,
-            pixel_id=np.resize(detector_number, len(toa_ns)).astype('int32'),
+            tbl_1hz_tables[DETECTOR_STREAM],
+            toa_ns=np.concatenate([_arrival_ns(wavelengths), late_ns]),
+            edges=WavelengthEdges(start=1.0, stop=15.0, num_bins=14),
         )
-        params = _params_model(tbl_1hz, view)(
-            coordinate_mode=CoordinateModeSettings(mode='wavelength'),
-            wavelength_edges=WavelengthEdges(start=1.0, stop=15.0, num_bins=14),
-        )
-        job = _create_job(tbl_1hz, view, source_name, params)
-
-        reply, result = job.process(
-            JobData(
-                start_time=Timestamp.from_ns(0),
-                end_time=Timestamp.from_ns(1),
-                primary_data={source_name: events},
-                aux_data={
-                    **tbl_1hz.bound_context_defaults(
-                        _spec_id(tbl_1hz, view), source_name
-                    ),
-                    DETECTOR_STREAM: tbl_1hz_tables[DETECTOR_STREAM],
-                },
-            ),
-            finalize=True,
-        )
-
-        assert not reply.has_error, reply.error_message
-        assert result.error_message is None, result.error_message
-        assert result.data['counts_total_cumulative'].value == len(wavelengths)
-        spectrum = result.data['spectrum_view']
-        spectrum = spectrum.sum([dim for dim in spectrum.dims if dim != 'wavelength'])
+        assert total == len(wavelengths)
         expected = np.histogram(wavelengths, bins=np.arange(1.0, 16.0))[0]
+        np.testing.assert_array_equal(spectrum.values, expected)
+
+    @pytest.mark.parametrize(
+        ('tables', 'expected'),
+        [
+            ('tbl_1hz_tables', [0, 0, 0]),
+            ('tbl_1hz_tables_40_angstrom', [10, 10, 10]),
+        ],
+    )
+    def test_slow_neutrons_get_a_wavelength_only_below_the_maximum(
+        self,
+        tbl_1hz: Instrument,
+        tables: str,
+        expected: list[int],
+        request: pytest.FixtureRequest,
+    ) -> None:
+        """Neutrons of 20-35 Å arrive in the tick after the beam tick. The
+        default table ends at 15 Å, so they get no wavelength."""
+        wavelengths = np.repeat([22.5, 27.5, 32.5], 10)
+        total, spectrum = _he3_wavelength_spectrum(
+            tbl_1hz,
+            request.getfixturevalue(tables)[DETECTOR_STREAM],
+            toa_ns=_arrival_ns(wavelengths),
+            edges=WavelengthEdges(start=20.0, stop=35.0, num_bins=3),
+        )
+        assert total == sum(expected)
         np.testing.assert_array_equal(spectrum.values, expected)

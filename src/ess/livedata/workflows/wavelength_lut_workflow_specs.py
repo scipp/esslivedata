@@ -74,6 +74,23 @@ class TimeResolution(pydantic.BaseModel):
         return sc.scalar(self.value, unit=self.unit.value)
 
 
+class MaxWavelength(pydantic.BaseModel):
+    """Longest wavelength of the source neutrons that the lookup table covers."""
+
+    value: float = pydantic.Field(
+        default=15.0,
+        gt=0,
+        description=(
+            "Maximum wavelength in Å. Slower neutrons get no wavelength. Raise "
+            "it if slower neutrons reach the detectors, e.g., at a reduced "
+            "source rate or with the choppers parked."
+        ),
+    )
+
+    def get(self) -> sc.Variable:
+        return sc.scalar(self.value, unit='angstrom')
+
+
 class SourceOffset(pydantic.BaseModel):
     """Offset of the neutron source along the beam, relative to the file.
 
@@ -164,6 +181,11 @@ class WavelengthLutParams(pydantic.BaseModel):
         title='Time resolution',
         description='Resolution of the event-time-offset axis in the lookup table.',
         default_factory=TimeResolution,
+    )
+    max_wavelength: MaxWavelength = pydantic.Field(
+        title='Maximum wavelength',
+        description='Longest wavelength the lookup table covers.',
+        default_factory=MaxWavelength,
     )
     cascade_bands: CascadeBands = pydantic.Field(
         title='Chopper cascade bands',
