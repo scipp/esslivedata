@@ -296,6 +296,18 @@ def _logical_view(obj: sc.Variable | sc.DataArray, source_name: str) -> sc.DataA
     (15 rows) and the 9 channels and 100 pixels along the horizontal
     ``channel/pixel`` axis (900 columns). This matches the static triplet-bounds
     grid overlaid on the unified detector view.
+
+    Both axes keep the ``detector_number`` order, which makes the image a plot in
+    final energy and scattering angle rather than a picture of the tank:
+
+    - Rows: arc 0 (lowest final energy) at the bottom, and within each arc the
+      tube nearest the sample first. Distance from the sample, seen from above,
+      increases upward.
+    - Columns: scattering angle increases to the right, within each tube along
+      ``pixel`` and from channel to channel. Seen from the sample, looking at the
+      tank, larger angles are on the left, so the image is mirrored relative to
+      that view. Adjacent channels overlap by about 8 degrees, so the angle is not
+      monotonic across channel boundaries.
     """
     da = sc.DataArray(obj) if isinstance(obj, sc.Variable) else obj
     return (
@@ -339,7 +351,12 @@ def _bifrost_spectrum_transform(
 unified_detector_view_handle = instrument.add_logical_view(
     name='unified_detector_view',
     title='Unified detector view',
-    description='All banks merged into a single detector view.',
+    description=(
+        'All banks merged into a single detector view. Rows: the 5 arcs with 3 '
+        'tubes each, the arc and tube nearest the sample at the bottom. Columns: '
+        'the 9 channels with 100 pixels each, scattering angle increasing to the '
+        'right.'
+    ),
     source_names=['unified_detector'],
     transform=_logical_view,
     output_ndim=2,
