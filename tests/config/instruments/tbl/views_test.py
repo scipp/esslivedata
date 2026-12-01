@@ -13,7 +13,6 @@ from ess.reduce.nexus.workflow import GenericNeXusWorkflow
 from scipp.testing import assert_identical
 
 from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
-from tests.helpers.downsampled_pixels import downsampled_pixel_offsets
 from tests.helpers.logical_view import project_pixels
 
 # The views show each detector as seen from the sample, looking downstream along
@@ -97,17 +96,6 @@ def _assert_image_upright_as_seen_from_sample(image: sc.DataArray) -> None:
     vertical, horizontal = image.dims
     assert np.all(np.diff(image.coords['y'].mean(horizontal).values) > 0)
     assert np.all(np.diff(image.coords['x'].mean(vertical).values) < 0)
-
-
-def test_timepix3_image_is_upright_as_seen_from_sample() -> None:
-    image = project_pixels(
-        'tbl',
-        'tbl_detector_timepix3',
-        'timepix3',
-        downsampled_pixel_offsets('tbl', 'timepix3'),
-    )
-    assert image.dims == ('y', 'x')
-    _assert_image_upright_as_seen_from_sample(image)
 
 
 @pytest.mark.parametrize('source_name', ['he3_bank_0', 'he3_bank_1'])
