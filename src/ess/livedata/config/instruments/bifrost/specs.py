@@ -148,20 +148,26 @@ class DetectorRatemeterParams(pydantic.BaseModel):
     )
 
 
-QMAX_DEFAULT = 3.0
-QBIN_DEFAULT = 100
+#: Default ranges of the detector Q-maps, sized for the incident bands of the
+#: 2014 construction proposal (1.7 Å wide, between 1.7 Å and 7 Å), the arcs'
+#: final energies (2.7-5.0 meV) and 2θ = 10°-130°. The detectors then see
+#: ΔE = -3.3 to 25.6 meV and |Q| up to 4.8 1/Å. The Q-maps bin every event,
+#: not only elastic ones: the elastic part alone stays below 2.9 1/Å. A range
+#: that cuts the map off is noticed only after accumulating for a long time, so
+#: the defaults err large.
+QMAX_DEFAULT = 5.0
 
 
 class BifrostQMapParams(pydantic.BaseModel):
     q_edges: QEdges = pydantic.Field(
-        default=QEdges(start=0.5, stop=QMAX_DEFAULT, num_bins=QBIN_DEFAULT),
+        default=QEdges(start=0.0, stop=QMAX_DEFAULT, num_bins=100),
         description=(
             "Bin edges for the magnitude of momentum transfer Q (in 1/Å), the "
             "scattering vector length probed by the measurement."
         ),
     )
     energy_edges: EnergyEdges = pydantic.Field(
-        default=EnergyEdges(start=-1.0, stop=1.0, num_bins=QBIN_DEFAULT),
+        default=EnergyEdges(start=-5.0, stop=30.0, num_bins=350),
         description="Energy transfer bin edges.",
     )
 
@@ -191,7 +197,7 @@ class BifrostElasticQMapParams(pydantic.BaseModel):
             axis=QAxisOption.Qx,
             start=-QMAX_DEFAULT,
             stop=QMAX_DEFAULT,
-            num_bins=QBIN_DEFAULT,
+            num_bins=200,
         ),
         description=(
             "Horizontal axis of the 2D Q-space map: which momentum-transfer "
@@ -203,7 +209,7 @@ class BifrostElasticQMapParams(pydantic.BaseModel):
             axis=QAxisOption.Qz,
             start=-QMAX_DEFAULT,
             stop=QMAX_DEFAULT,
-            num_bins=QBIN_DEFAULT,
+            num_bins=200,
         ),
         description=(
             "Vertical axis of the 2D Q-space map: which momentum-transfer "
@@ -230,7 +236,7 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
         description="Custom vector for the first cut axis.",
     )
     axis1_edges: QEdges = pydantic.Field(
-        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=QBIN_DEFAULT),
+        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=200),
         description="First cut axis edges.",
     )
     axis2: CustomQAxis = pydantic.Field(
@@ -238,7 +244,7 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
         description="Custom vector for the second cut axis.",
     )
     axis2_edges: QEdges = pydantic.Field(
-        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=QBIN_DEFAULT),
+        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=200),
         description="Second cut axis edges.",
     )
 
@@ -248,7 +254,9 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
 #: 9.7 Å/λmax up to 12.2 Å/λmin: an annulus with an empty centre. With the CODA
 #: chopper settings (λ = 2.6-4.4 Å) that is 2.2-4.7 1/Å. The default covers any
 #: band with λmin >= 1.2 Å: a range that cuts the map off is noticed only after
-#: accumulating for a long time.
+#: accumulating for a long time. The 2014 construction proposal specifies 1.7 Å
+#: wide bands between 1.7 Å and 5.0 Å (|Q| <= 7.2 1/Å); only its extended
+#: high-energy mode, down to about 1.1 Å, reaches the corners of the map.
 ELASTIC_MONITOR_QMAX_DEFAULT = 10.0
 
 
