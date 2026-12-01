@@ -14,6 +14,8 @@ from streaming_data_types import eventdata_ev44
 from ess.livedata import Message, MessageSource, Service, StreamId, StreamKind
 from ess.livedata.config import config_names
 from ess.livedata.config.config_loader import load_config
+from ess.livedata.config.instrument import instrument_registry
+from ess.livedata.config.instruments import get_config
 from ess.livedata.config.streams import stream_kind_to_topic
 from ess.livedata.core import IdentityProcessor
 from ess.livedata.core.timestamp import Timestamp
@@ -52,11 +54,23 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
         *,
         interval_ns: int = int(1e9 / 14),
         instrument: str,
-        num_monitors: int = 2,
+        num_monitors: int | None = None,
         nexus_file: str | None = None,
     ):
+        """
+        Parameters
+        ----------
+        num_monitors:
+            Number of fake monitors, published as ``monitor1``, ``monitor2``, ...
+            The dev stream mapping assigns these to the instrument's monitors in
+            declaration order. Defaults to the number of declared monitors, so
+            every monitor workflow receives data. Ignored with ``nexus_file``.
+        """
         self._rng = np.random.default_rng()
         self._interval_ns = interval_ns
+        if num_monitors is None:
+            get_config(instrument)
+            num_monitors = len(instrument_registry[instrument].monitors)
         self._num_monitors = max(1, min(10, num_monitors))  # Clamp between 1 and 10
         self._bank_scales: dict[str, float] = {}
 
@@ -218,7 +232,7 @@ def run_service(
     *,
     instrument: str,
     mode: Literal['ev44', 'da00'],
-    num_monitors: int = 2,
+    num_monitors: int | None = None,
     nexus_file: str | None = None,
     log_level: int = logging.INFO,
 ) -> NoReturn:
@@ -279,10 +293,13 @@ def main() -> NoReturn:
     parser.add_argument(
         '--num-monitors',
         type=int,
-        default=2,
+        default=None,
         choices=range(1, 11),
         metavar='1-10',
-        help='Number of monitors to simulate (1-10, default: 2)',
+        help=(
+            'Number of monitors to simulate. If unset, one per monitor the '
+            'instrument declares'
+        ),
     )
     args = vars(parser.parse_args())
 

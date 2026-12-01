@@ -199,3 +199,12 @@ def test_cli_takes_instrument_and_groups_as_positionals(
 def test_cli_rejects_unknown_group() -> None:
     with pytest.raises(SystemExit):
         make_parser().parse_args(['dream', 'not-a-group'])
+
+
+def test_fake_monitor_count_is_left_to_the_fake_by_default(opts: Options) -> None:
+    assert '--num-monitors' not in commands(opts)['fake_monitors']
+
+
+def test_explicit_fake_monitor_count_is_passed_on() -> None:
+    argv = commands(Options(instrument='dream', num_monitors=3))['fake_monitors']
+    assert argv[argv.index('--num-monitors') + 1] == '3'

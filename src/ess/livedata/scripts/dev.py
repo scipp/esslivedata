@@ -71,7 +71,7 @@ class Options:
     log_level: str = 'INFO'
     nexus_file: str | None = None
     monitor_mode: str = 'ev44'
-    num_monitors: int = 2
+    num_monitors: int | None = None
     port: int = 5009
 
 
@@ -139,7 +139,9 @@ def _service_command(service: str, opts: Options) -> list[str]:
     if service == 'fake_detectors' and opts.nexus_file is not None:
         argv += ['--nexus-file', opts.nexus_file]
     if service == 'fake_monitors':
-        argv += ['--mode', opts.monitor_mode, '--num-monitors', str(opts.num_monitors)]
+        argv += ['--mode', opts.monitor_mode]
+        if opts.num_monitors is not None:
+            argv += ['--num-monitors', str(opts.num_monitors)]
     return argv
 
 
@@ -360,7 +362,11 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument('--log-level', choices=_LOG_LEVELS, default='INFO')
     parser.add_argument('--port', type=int, default=5009, help='Dashboard port.')
     parser.add_argument('--monitor-mode', choices=['ev44', 'da00'], default='ev44')
-    parser.add_argument('--num-monitors', type=int, default=2)
+    parser.add_argument(
+        '--num-monitors',
+        type=int,
+        help='Fake monitor count; defaults to the instrument\'s declared monitors.',
+    )
     return parser
 
 
