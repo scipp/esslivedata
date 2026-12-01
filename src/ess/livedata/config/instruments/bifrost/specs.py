@@ -256,7 +256,7 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
 #: proposal specifies 1.7 Å wide bands between 1.7 Å and 7 Å; the shortest
 #: reaches |Q| = 7.2 1/Å, which the default covers with some margin. Its
 #: extended high-energy mode, down to about 1.1 Å, needs a wider range.
-ELASTIC_MONITOR_QMAX_DEFAULT = 8.0
+ELASTIC_MONITOR_QMAX_DEFAULT = 7.5
 
 
 class ElasticMonitorQMapParams(pydantic.BaseModel):
@@ -272,7 +272,7 @@ class ElasticMonitorQMapParams(pydantic.BaseModel):
         default=QEdges(
             start=-ELASTIC_MONITOR_QMAX_DEFAULT,
             stop=ELASTIC_MONITOR_QMAX_DEFAULT,
-            num_bins=160,
+            num_bins=150,
         ),
         description=(
             "Bin edges for Q parallel (in 1/Å): the Q component along the sample "
@@ -283,7 +283,7 @@ class ElasticMonitorQMapParams(pydantic.BaseModel):
         default=QEdges(
             start=-ELASTIC_MONITOR_QMAX_DEFAULT,
             stop=ELASTIC_MONITOR_QMAX_DEFAULT,
-            num_bins=160,
+            num_bins=150,
         ),
         description=(
             "Bin edges for Q perpendicular (in 1/Å): the horizontal Q component "
