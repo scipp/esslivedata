@@ -47,42 +47,42 @@
         {
             "stream_name": "pulse_shaping_chopper_1/rotation_speed_setpoint",
             "label": "PSC 1 speed setpoint (Hz)",
-            "min": 14.0,
-            "max": 210.0,
+            "min": -210.0,
+            "max": -14.0,
             "step": 14.0,
-            "initial": 14.0
+            "initial": -112.0
         },
         {
             "stream_name": "pulse_shaping_chopper_2/rotation_speed_setpoint",
             "label": "PSC 2 speed setpoint (Hz)",
-            "min": 14.0,
-            "max": 210.0,
+            "min": -210.0,
+            "max": -14.0,
             "step": 14.0,
-            "initial": 14.0
+            "initial": -112.0
         },
         {
             "stream_name": "frame_overlap_chopper_1/rotation_speed_setpoint",
             "label": "FOC 1 speed setpoint (Hz, fixed)",
-            "min": 14.0,
-            "max": 14.0,
+            "min": -14.0,
+            "max": -14.0,
             "step": 14.0,
-            "initial": 14.0
+            "initial": -14.0
         },
         {
             "stream_name": "frame_overlap_chopper_2/rotation_speed_setpoint",
             "label": "FOC 2 speed setpoint (Hz, fixed)",
-            "min": 14.0,
-            "max": 14.0,
+            "min": -14.0,
+            "max": -14.0,
             "step": 14.0,
-            "initial": 14.0
+            "initial": -14.0
         },
         {
             "stream_name": "bandwidth_chopper_1/rotation_speed_setpoint",
             "label": "BWC 1 speed setpoint (Hz, fixed)",
-            "min": 14.0,
-            "max": 14.0,
+            "min": -14.0,
+            "max": -14.0,
             "step": 14.0,
-            "initial": 14.0
+            "initial": -14.0
         },
         {
             "stream_name": "bandwidth_chopper_2/rotation_speed_setpoint",
@@ -98,7 +98,7 @@
             "min": 0.0,
             "max": 71428000.0,
             "step": 100000.0,
-            "initial": 8000000.0,
+            "initial": 12604489.4,
             "noise_stddev": 100.0,
             "publish_rate_hz": 5.0
         },
@@ -108,7 +108,7 @@
             "min": 0.0,
             "max": 71428000.0,
             "step": 100000.0,
-            "initial": 10000000.0,
+            "initial": 11188814.4,
             "noise_stddev": 100.0,
             "publish_rate_hz": 5.0
         },
@@ -118,7 +118,7 @@
             "min": 0.0,
             "max": 71428000.0,
             "step": 100000.0,
-            "initial": 12000000.0,
+            "initial": 68746230.0,
             "noise_stddev": 100.0,
             "publish_rate_hz": 5.0
         },
@@ -128,7 +128,7 @@
             "min": 0.0,
             "max": 71428000.0,
             "step": 100000.0,
-            "initial": 14000000.0,
+            "initial": 62031746.0,
             "noise_stddev": 100.0,
             "publish_rate_hz": 5.0
         },
@@ -138,7 +138,7 @@
             "min": 0.0,
             "max": 71428000.0,
             "step": 100000.0,
-            "initial": 16000000.0,
+            "initial": 41865079.4,
             "noise_stddev": 100.0,
             "publish_rate_hz": 5.0
         },
@@ -148,7 +148,7 @@
             "min": 0.0,
             "max": 71428000.0,
             "step": 100000.0,
-            "initial": 18000000.0,
+            "initial": 6547619.0,
             "noise_stddev": 100.0,
             "publish_rate_hz": 5.0
         }
