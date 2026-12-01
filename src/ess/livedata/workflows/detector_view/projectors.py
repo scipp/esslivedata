@@ -266,11 +266,6 @@ class LogicalProjector:
 
         output_dims = self._get_output_dims(transformed.dims)
         for dim in self._reverse_dims:
-            if dim not in output_dims:
-                raise ValueError(
-                    f"Cannot reverse '{dim}': not an output dim of the view "
-                    f"{tuple(output_dims)}."
-                )
             if dim in transformed.coords:
                 raise ValueError(
                     f"Cannot reverse '{dim}': it has a dimension coord, so the plot "
@@ -361,6 +356,10 @@ def _reverse(da: sc.DataArray, dims: tuple[str, ...]) -> sc.DataArray:
     """
     if not dims:
         return da
+    if unknown := [dim for dim in dims if dim not in da.dims]:
+        raise ValueError(
+            f"Cannot reverse {unknown}: not an output dim of the view {da.dims}."
+        )
 
     def flip(var: sc.Variable) -> sc.Variable:
         axes = tuple(var.dims.index(dim) for dim in dims if dim in var.dims)

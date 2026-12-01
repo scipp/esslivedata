@@ -824,6 +824,13 @@ class Instrument:
             make_detector_view_params,
         )
 
+        if isinstance(reverse, Mapping) and (
+            unknown := set(reverse) - set(source_names)
+        ):
+            raise ValueError(
+                f"Logical view '{name}' reverses dims for unknown sources "
+                f"{sorted(unknown)}; its sources are {list(source_names)}."
+            )
         # Without ``wavelength`` a view runs on ``InstrumentDetectorSource``,
         # which carries no geometry, so there is no Ltotal to index a wavelength
         # lookup table with. Offering the mode would fail at job start.

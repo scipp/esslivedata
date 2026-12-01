@@ -372,13 +372,16 @@ class TestLogicalProjector:
     @pytest.mark.parametrize('reverse_dims', [('z',), ('y',)])
     def test_reverse_dims_must_be_output_dims(self, reverse_dims):
         empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
+        data = sc.values(make_fake_nexus_detector_data(y_size=4, x_size=4))
         projector = LogicalProjector(
             transform=make_logical_transform(4, 4),
             reduction_dim='y',
             reverse_dims=reverse_dims,
         )
         with pytest.raises(ValueError, match='not an output dim'):
-            projector.get_screen_metadata(empty_detector)
+            projector.project_events(data)
+        with pytest.raises(ValueError, match='not an output dim'):
+            projector.compute_weights(empty_detector)
 
     def test_reverse_dims_rejects_dim_with_coord(self):
         empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
