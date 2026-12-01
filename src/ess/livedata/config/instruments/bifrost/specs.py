@@ -252,12 +252,11 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
 #: Half-width of the elastic monitor Q-map, in 1/Å. The monitor sees the
 #: sample directly at 2θ = 109°-153°, so it covers |Q| = 4π sin(θ)/λ, from
 #: 9.7 Å/λmax up to 12.2 Å/λmin: an annulus with an empty centre. With the CODA
-#: chopper settings (λ = 2.6-4.4 Å) that is 2.2-4.7 1/Å. The default covers any
-#: band with λmin >= 1.2 Å: a range that cuts the map off is noticed only after
-#: accumulating for a long time. The 2014 construction proposal specifies 1.7 Å
-#: wide bands between 1.7 Å and 5.0 Å (|Q| <= 7.2 1/Å); only its extended
-#: high-energy mode, down to about 1.1 Å, reaches the corners of the map.
-ELASTIC_MONITOR_QMAX_DEFAULT = 10.0
+#: chopper settings (λ = 2.6-4.4 Å) that is 2.2-4.7 1/Å. The 2014 construction
+#: proposal specifies 1.7 Å wide bands between 1.7 Å and 7 Å; the shortest
+#: reaches |Q| = 7.2 1/Å, which the default covers with some margin. Its
+#: extended high-energy mode, down to about 1.1 Å, needs a wider range.
+ELASTIC_MONITOR_QMAX_DEFAULT = 8.0
 
 
 class ElasticMonitorQMapParams(pydantic.BaseModel):
@@ -273,7 +272,7 @@ class ElasticMonitorQMapParams(pydantic.BaseModel):
         default=QEdges(
             start=-ELASTIC_MONITOR_QMAX_DEFAULT,
             stop=ELASTIC_MONITOR_QMAX_DEFAULT,
-            num_bins=200,
+            num_bins=160,
         ),
         description=(
             "Bin edges for Q parallel (in 1/Å): the Q component along the sample "
@@ -284,7 +283,7 @@ class ElasticMonitorQMapParams(pydantic.BaseModel):
         default=QEdges(
             start=-ELASTIC_MONITOR_QMAX_DEFAULT,
             stop=ELASTIC_MONITOR_QMAX_DEFAULT,
-            num_bins=200,
+            num_bins=160,
         ),
         description=(
             "Bin edges for Q perpendicular (in 1/Å): the horizontal Q component "
