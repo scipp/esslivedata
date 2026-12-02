@@ -148,20 +148,26 @@ class DetectorRatemeterParams(pydantic.BaseModel):
     )
 
 
-QMAX_DEFAULT = 3.0
-QBIN_DEFAULT = 100
+#: Default ranges of the detector Q-maps, sized for the incident bands of the
+#: 2014 construction proposal (1.7 Å wide, between 1.7 Å and 7 Å), the arcs'
+#: final energies (2.7-5.0 meV) and 2θ = 10°-130°. The detectors then see
+#: ΔE = -3.3 to 25.6 meV and |Q| up to 4.8 1/Å. The Q-maps bin every event,
+#: not only elastic ones: the elastic part alone stays below 2.9 1/Å. A range
+#: that cuts the map off is noticed only after accumulating for a long time, so
+#: the defaults err large.
+QMAX_DEFAULT = 5.0
 
 
 class BifrostQMapParams(pydantic.BaseModel):
     q_edges: QEdges = pydantic.Field(
-        default=QEdges(start=0.5, stop=QMAX_DEFAULT, num_bins=QBIN_DEFAULT),
+        default=QEdges(start=0.0, stop=QMAX_DEFAULT, num_bins=100),
         description=(
             "Bin edges for the magnitude of momentum transfer Q (in 1/Å), the "
             "scattering vector length probed by the measurement."
         ),
     )
     energy_edges: EnergyEdges = pydantic.Field(
-        default=EnergyEdges(start=-1.0, stop=1.0, num_bins=QBIN_DEFAULT),
+        default=EnergyEdges(start=-5.0, stop=30.0, num_bins=350),
         description="Energy transfer bin edges.",
     )
 
@@ -191,7 +197,7 @@ class BifrostElasticQMapParams(pydantic.BaseModel):
             axis=QAxisOption.Qx,
             start=-QMAX_DEFAULT,
             stop=QMAX_DEFAULT,
-            num_bins=QBIN_DEFAULT,
+            num_bins=200,
         ),
         description=(
             "Horizontal axis of the 2D Q-space map: which momentum-transfer "
@@ -203,7 +209,7 @@ class BifrostElasticQMapParams(pydantic.BaseModel):
             axis=QAxisOption.Qz,
             start=-QMAX_DEFAULT,
             stop=QMAX_DEFAULT,
-            num_bins=QBIN_DEFAULT,
+            num_bins=200,
         ),
         description=(
             "Vertical axis of the 2D Q-space map: which momentum-transfer "
@@ -230,7 +236,7 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
         description="Custom vector for the first cut axis.",
     )
     axis1_edges: QEdges = pydantic.Field(
-        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=QBIN_DEFAULT),
+        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=200),
         description="First cut axis edges.",
     )
     axis2: CustomQAxis = pydantic.Field(
@@ -238,8 +244,69 @@ class BifrostCustomElasticQMapParams(pydantic.BaseModel):
         description="Custom vector for the second cut axis.",
     )
     axis2_edges: QEdges = pydantic.Field(
-        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=QBIN_DEFAULT),
+        default=QEdges(start=-QMAX_DEFAULT, stop=QMAX_DEFAULT, num_bins=200),
         description="Second cut axis edges.",
+    )
+
+
+#: Half-width of the elastic monitor Q-map, in 1/Å. The monitor sees the
+#: sample directly at 2θ = 109°-153°, so it covers |Q| = 4π sin(θ)/λ, from
+#: 9.7 Å/λmax up to 12.2 Å/λmin: an annulus with an empty centre. With the CODA
+#: chopper settings (λ = 2.6-4.4 Å) that is 2.2-4.7 1/Å. The 2014 construction
+#: proposal specifies 1.7 Å wide bands between 1.7 Å and 7 Å; the shortest
+#: reaches |Q| = 7.2 1/Å, which the default covers with some margin. Its
+#: extended high-energy mode, down to about 1.1 Å, needs a wider range.
+ELASTIC_MONITOR_QMAX_DEFAULT = 7.5
+
+
+class ElasticMonitorQMapParams(pydantic.BaseModel):
+    """Q edges of the elastic monitor Q-map.
+
+    Q is in the sample-table frame, which rotates with the sample rotation a3, so
+    a crystal's reciprocal lattice stays fixed in the map over a rotation scan.
+    At a3 = 0 the frame is the lab frame: Q parallel is along the incident beam
+    and Q perpendicular is horizontal, across it.
+    """
+
+    q_parallel_edges: QEdges = pydantic.Field(
+        default=QEdges(
+            start=-ELASTIC_MONITOR_QMAX_DEFAULT,
+            stop=ELASTIC_MONITOR_QMAX_DEFAULT,
+            num_bins=150,
+        ),
+        description=(
+            "Bin edges for Q parallel (in 1/Å): the Q component along the sample "
+            "table's beam axis, which is the incident beam at zero sample rotation."
+        ),
+    )
+    q_perpendicular_edges: QEdges = pydantic.Field(
+        default=QEdges(
+            start=-ELASTIC_MONITOR_QMAX_DEFAULT,
+            stop=ELASTIC_MONITOR_QMAX_DEFAULT,
+            num_bins=150,
+        ),
+        description=(
+            "Bin edges for Q perpendicular (in 1/Å): the horizontal Q component "
+            "across the sample table's beam axis."
+        ),
+    )
+
+
+def _make_2d_template() -> sc.DataArray:
+    """Create an empty 2D template for 2D output data."""
+    return sc.DataArray(sc.zeros(dims=['dim_0', 'dim_1'], shape=[0, 0], unit='counts'))
+
+
+class ElasticMonitorQMapOutputs(WorkflowOutputsBase):
+    """Outputs for the elastic monitor Q-map workflow."""
+
+    q_map: sc.DataArray = pydantic.Field(
+        default_factory=_make_2d_template,
+        title='Q Map',
+        description=(
+            'Elastic intensity accumulated over a sample rotation scan, binned in '
+            'Q perpendicular vs Q parallel.'
+        ),
     )
 
 
@@ -266,18 +333,26 @@ monitors = [
 
 streams = name_streams(filter_authorized_streams(PARSED_STREAMS))
 
-#: The Q-maps shift event times back to the sample and look the table up at L1,
-#: the moderator-to-sample distance (see essspectroscopy's
-#: ``detector_ltotal_at_sample``), so the detector block is that one point rather
-#: than the flight paths to the pixels. The goniometers and the sample rotation
-#: rotate about the sample and leave L1 unchanged; the table pads it by 0.1 m. A
-#: test checks it against the artifact.
+#: The detector block spans the two flight paths at which BIFROST's workflows
+#: look the detector table up. The detector Q-maps shift event times back to the
+#: sample and look it up at L1 = 161.999 m, the moderator-to-sample distance (see
+#: essspectroscopy's ``detector_ltotal_at_sample``), not at the flight paths to
+#: the pixels. The elastic monitor Q-map looks it up at the monitor's own
+#: straight-line path, L1 + 0.8 m = 162.799 m: the monitor sees the sample
+#: directly, without an analyzer. The tank carrying the monitor, the goniometers
+#: and the sample rotation all rotate about the sample, so neither distance
+#: depends on a motor. The table pads the range by 0.1 m. A test checks both
+#: ends against the artifact.
 instrument = Instrument(
     name='bifrost',
     detector_names=['unified_detector'],
     monitors=monitors,
     choppers=BIFROST_CHOPPERS,
-    declared_ltotal={'unified_detector': sc.scalar(161.999, unit='m')},
+    declared_ltotal={
+        'unified_detector': sc.array(
+            dims=['ltotal'], values=[161.999, 162.799], unit='m'
+        )
+    },
     streams=streams,
 )
 
@@ -416,4 +491,23 @@ elastic_qmap_custom_handle = instrument.register_spec(
     source_names=['unified_detector'],
     params=BifrostCustomElasticQMapParams,
     outputs=QMapOutputs,
+)
+
+# cbm5, a single-pixel monitor riding the detector tank. Over a sample rotation
+# scan it maps elastic intensity in Q, to be compared against the expected
+# reciprocal lattice. Older material -- and upstream's
+# ``BifrostBraggPeakMonitorWorkflow`` -- calls it the Bragg peak monitor.
+# The title carries a source qualifier because the workflow chooser lists bare
+# titles within a group, next to the ``elastic_qmap`` detector workflow.
+elastic_monitor_qmap_handle = instrument.register_spec(
+    name='elastic_monitor_qmap',
+    version=1,
+    title='Elastic Q map (monitor)',
+    description=(
+        'Elastic intensity from the elastic monitor, accumulated over a sample '
+        'rotation scan and binned in Q perpendicular vs Q parallel.'
+    ),
+    source_names=['elastic_monitor'],
+    params=ElasticMonitorQMapParams,
+    outputs=ElasticMonitorQMapOutputs,
 )

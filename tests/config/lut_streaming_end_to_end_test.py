@@ -621,11 +621,6 @@ class TestLokiMotionAndRoles:
         ],
         ids=['default_monitors', 'other_incident_monitor'],
     )
-    @pytest.mark.xfail(
-        strict=True,
-        reason='#1441: the transmission monitor m3 (and m2) has no lookup-table '
-        'block, so the I(Q) factory refuses it.',
-    )
     def test_reduction_gates_on_one_stream_per_group(
         self, loki: Instrument, monitors: dict[str, str]
     ) -> None:
@@ -683,11 +678,6 @@ class TestLokiMotionAndRoles:
             with pytest.raises(ValueError, match='beam_monitor_m4'):
                 _create_job(loki, name, 'beam_monitor_m4', params)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason='#1441: the default monitors m2 and m3 ride axes with no declared '
-        'AxisRange, so they have no lookup-table block.',
-    )
     def test_default_monitor_selection_is_placeable(self, loki: Instrument) -> None:
         """A default naming an unplaceable monitor would break I(Q) for anyone
         who never touches the monitor selectors, so the defaults must stay on
@@ -1087,8 +1077,9 @@ def bifrost_tables(bifrost: Instrument) -> dict[str, sc.DataArray]:
 
 
 class TestBifrostQMap:
-    """The Q-maps look the detector table up at L1, the moderator-to-sample
-    distance, which BIFROST declares as its detector block."""
+    """The detector Q-maps look the detector table up at L1, the
+    moderator-to-sample distance, and the elastic monitor Q-map at the monitor's
+    own flight path. BIFROST's declared detector block spans both."""
 
     def test_publishes_detector_and_monitor_tables(
         self, bifrost_tables: dict[str, sc.DataArray]
@@ -1130,3 +1121,31 @@ class TestBifrostQMap:
         cut = result.data['cut_data']
         assert sc.isfinite(cut.data).all()
         assert cut.sum().value > 0
+
+    def test_elastic_monitor_qmap_reduces_from_the_streamed_table(
+        self, bifrost: Instrument, bifrost_tables: dict[str, sc.DataArray]
+    ) -> None:
+        job = _create_job(bifrost, 'elastic_monitor_qmap', 'elastic_monitor')
+        assert job.gating_streams == {DETECTOR_STREAM, *_BIFROST_QMAP_MOTORS}
+
+        events = _events_across_one_frame().assign_coords(
+            event_time_zero=sc.datetimes(
+                dims=['event_time_zero'], values=['2026-11-03T08:00:00'], unit='ns'
+            )
+        )
+        data = JobData(
+            start_time=Timestamp.from_ns(0),
+            end_time=Timestamp.from_ns(1),
+            primary_data={'elastic_monitor': events},
+            aux_data={
+                DETECTOR_STREAM: bifrost_tables[DETECTOR_STREAM],
+                **{motor: _nxlog(0.0, 'deg') for motor in _BIFROST_QMAP_MOTORS},
+            },
+        )
+        reply, result = job.process(data, finalize=True)
+
+        assert not reply.has_error, reply.error_message
+        assert result.error_message is None, result.error_message
+        q_map = result.data['q_map']
+        assert sc.isfinite(q_map.data).all()
+        assert q_map.sum().value > 0
