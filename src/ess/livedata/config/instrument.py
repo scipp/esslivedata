@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections import UserDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ess.livedata.workflows.detector_view import (
+        LogicalViewConfig as ScilineLogicalViewConfig,
+    )
     from ess.livedata.workflows.detector_view_specs import SpectrumViewSpec
 
 import pydantic
@@ -88,6 +91,21 @@ class LogicalViewConfig:
     reduction_dim: str | list[str] | None = None
     spectrum_view: SpectrumViewSpec | None = None
     wavelength: bool = False
+    reverse: Sequence[str] | Mapping[str, Sequence[str]] = ()
+
+    def view_config(self) -> ScilineLogicalViewConfig:
+        """Return the detector-view workflow's configuration of this view."""
+        from ess.livedata.workflows.detector_view import (
+            LogicalViewConfig as ScilineLogicalViewConfig,
+        )
+
+        return ScilineLogicalViewConfig(
+            transform=self.transform,
+            reduction_dim=self.reduction_dim,
+            roi_support=self.roi_support,
+            spectrum_view=self.spectrum_view,
+            reverse=self.reverse,
+        )
 
 
 class InstrumentRegistry(UserDict[str, 'Instrument']):
@@ -746,6 +764,7 @@ class Instrument:
         output_ndim: int | None = None,
         output_template: sc.DataArray | None = None,
         reduction_dim: str | list[str] | None = None,
+        reverse: Sequence[str] | Mapping[str, Sequence[str]] = (),
         spectrum_view: SpectrumViewSpec | None = None,
         device_outputs: dict[str, str] | None = None,
         wavelength: bool = False,
@@ -757,6 +776,14 @@ class Instrument:
         configuration for later factory attachment during load_factories().
         Parameters other than those below are as for
         :meth:`register_detector_view`, which registers the spec.
+
+        A 2D output is plotted with ``dims[0]`` vertical and ``dims[-1]``
+        horizontal, index 0 at the bottom left. Orient the image as the detector
+        is seen from the sample: lab +y up, and for a forward detector (looking
+        downstream) screen-right is lab -x, since NeXus x points left. Geometry
+        files often number pixels from the top or from +x, so check each axis
+        against the file's pixel positions (``tests/helpers/logical_view.py``)
+        and fix directions with ``reverse``, not in ``transform``.
 
         Parameters
         ----------
@@ -773,6 +800,12 @@ class Instrument:
             Dimension(s) to sum over after applying transform. If specified,
             enables proper ROI support by tracking which input pixels contribute
             to each output pixel.
+        reverse:
+            Output dimension(s) whose order is reversed, applied after the
+            ``reduction_dim`` sum: for all sources, or as a mapping from source name
+            to dims for sources that differ. It costs only the output's bin
+            indices per batch, while reversing in ``transform`` would cost every
+            input pixel's.
         wavelength:
             Offer wavelength mode in addition to TOA. The view then takes its
             pixels, and their positions, from the instrument's geometry file
@@ -791,6 +824,13 @@ class Instrument:
             make_detector_view_params,
         )
 
+        if isinstance(reverse, Mapping) and (
+            unknown := set(reverse) - set(source_names)
+        ):
+            raise ValueError(
+                f"Logical view '{name}' reverses dims for unknown sources "
+                f"{sorted(unknown)}; its sources are {list(source_names)}."
+            )
         # Without ``wavelength`` a view runs on ``InstrumentDetectorSource``,
         # which carries no geometry, so there is no Ltotal to index a wavelength
         # lookup table with. Offering the mode would fail at job start.
@@ -824,9 +864,17 @@ class Instrument:
                 reduction_dim=reduction_dim,
                 spectrum_view=spectrum_view,
                 wavelength=wavelength,
+                reverse=reverse,
             )
         )
         return handle
+
+    def get_logical_view(self, name: str) -> LogicalViewConfig:
+        """Return the configuration of the logical view registered as ``name``."""
+        for config in self._logical_views:
+            if config.name == name:
+                return config
+        raise KeyError(f"No logical view named '{name}' in {self.name}.")
 
     def register_spec(
         self,
@@ -949,18 +997,10 @@ class Instrument:
                 InstrumentDetectorSource,
                 NeXusDetectorSource,
             )
-            from ess.livedata.workflows.detector_view import (
-                LogicalViewConfig as ScilineLogicalViewConfig,
-            )
 
             for config in self._logical_views:
                 handle = self._logical_view_handles[config.name]
-                view_config = ScilineLogicalViewConfig(
-                    transform=config.transform,
-                    reduction_dim=config.reduction_dim,
-                    roi_support=config.roi_support,
-                    spectrum_view=config.spectrum_view,
-                )
+                view_config = config.view_config()
                 factory = DetectorViewFactory(
                     data_source=(
                         NeXusDetectorSource(self.nexus_file)

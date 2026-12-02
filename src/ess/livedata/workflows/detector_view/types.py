@@ -9,7 +9,7 @@ configuration types, intermediate types, output types, and ROI types.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, NewType
 
@@ -118,12 +118,22 @@ class LogicalViewConfig:
         Optional ``SpectrumViewSpec`` enabling a ``spectrum_view`` output
         derived from the cumulative accumulated histogram via a
         per-instrument transform.
+    reverse:
+        Output dimensions whose order is reversed after the reduction, for all
+        sources, or per source name (sources not listed are not reversed).
     """
 
     transform: Callable[[sc.DataArray, str], sc.DataArray] | None = None
     reduction_dim: str | list[str] | None = None
     roi_support: bool = True
     spectrum_view: SpectrumViewSpec | None = None
+    reverse: Sequence[str] | Mapping[str, Sequence[str]] = ()
+
+    def reverse_dims(self, source_name: str) -> tuple[str, ...]:
+        """Return the output dimensions reversed for ``source_name``."""
+        if isinstance(self.reverse, Mapping):
+            return tuple(self.reverse.get(source_name, ()))
+        return tuple(self.reverse)
 
 
 ViewConfig = GeometricViewConfig | LogicalViewConfig
@@ -150,6 +160,9 @@ LogicalTransform = NewType(
 # Reduction dimension for logical views
 ReductionDim = NewType('ReductionDim', str | list[str] | None)
 """Dimension(s) to sum over after applying logical transform."""
+
+ReverseDims = NewType('ReverseDims', tuple[str, ...])
+"""Output dimensions of a logical view whose order is reversed after reduction."""
 
 # Projection type for geometric views
 ProjectionType = NewType(

@@ -317,6 +317,17 @@ class TestInstrument:
         workflow_names = {spec.name for spec in specs.values()}
         assert workflow_names == {"workflow1", "workflow2"}
 
+    def test_add_logical_view_rejects_reverse_for_unknown_source(self):
+        instrument = Instrument(name="test_instrument")
+        with pytest.raises(ValueError, match="unknown sources"):
+            instrument.add_logical_view(
+                name="view",
+                title="View",
+                description="",
+                source_names=["bank_0"],
+                reverse={"bank_1": ("y",)},
+            )
+
 
 class _Key:
     """Sentinel Sciline-key stand-in for binding tests."""

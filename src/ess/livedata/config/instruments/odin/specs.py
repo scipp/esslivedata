@@ -85,6 +85,8 @@ instrument.add_logical_view(
     ),
     source_names=['timepix3'],
     transform=name_image_dims,
+    # No `reverse`, unlike the other logical views: the screen orientation is
+    # unsettled, see `name_image_dims`.
     roi_support=True,
     device_outputs=DETECTOR_VIEW_DEVICES,
 )

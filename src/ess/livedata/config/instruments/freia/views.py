@@ -20,22 +20,25 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
 
     The geometry file numbers pixels with strip fastest (64), then wire (32), then
     blade slowest (32). This was verified against the pixel offsets of
-    ``coda_freia_999999_00030110.hdf``: sorted by ``detector_number`` and reshaped
-    to (blade, wire, strip), each offset component depends on exactly the axes
-    listed, and on no others:
+    ``coda_freia_999999_00030110.hdf`` and ``coda_freia_999999_00030902.hdf``:
+    sorted by ``detector_number`` and reshaped to (blade, wire, strip), each offset
+    component depends on exactly the axes listed, and on no others:
 
     - x depends on ``strip`` only, -4 mm per step.
     - y depends on ``blade`` (-10.9 mm per step) and ``wire`` (-0.57 mm per step).
-    - z depends on ``wire`` (-3.96 mm per step) and ``blade`` (about +0.5 mm per
-      step, from the blade inclination).
+    - z depends on ``wire`` (-3.96 mm per step) and ``blade``. Along ``blade`` z
+      traces an arc from the blade inclination, with steps between +0.59 and
+      -0.55 mm and no net change.
 
     Strips therefore run horizontally across the plate, blades are stacked
     vertically, and the wires run along the beam. The fine vertical direction that
     resolves the scattering angle is carried by ``blade`` and ``wire`` together.
-    Blade 0 is at the top, wire 0 at the downstream end and strip 0 at +x. The view
-    keeps the file's order and orientation; unlike ``tbl.views.get_multiblade_view``
-    it does not reverse blade and wire, since no FREIA numbering convention has been
-    given.
+    In the file, blade 0 is at the top, wire 0 at the downstream end and strip 0 at
+    +x. The view is registered with ``reverse=('blade', 'wire')``, so in the output
+    blade 0 is at the bottom and wire 0 at the upstream end: the reflection angle
+    (FREIA reflects vertically) increases with blade and wire index, and up on
+    screen. Strip 0 stays at +x, which is on the left looking downstream from the
+    sample.
 
     The same hardware is folded the same way on TBL. ESTIA's geometry file numbers
     pixels in the opposite order (strip slowest), see

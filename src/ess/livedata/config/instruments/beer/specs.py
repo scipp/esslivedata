@@ -90,6 +90,8 @@ instrument.add_logical_view(
     source_names=detector_names,
     transform=get_bank_view,
     reduction_dim=['panel', 'y_bin', 'x_bin'],
+    # The NeXus baseline numbers y from the top of the bank.
+    reverse=('y',),
     device_outputs=DETECTOR_VIEW_DEVICES,
 )
 
@@ -100,6 +102,8 @@ instrument.add_logical_view(
     source_names=detector_names,
     transform=get_panel_view,
     reduction_dim=['y_bin', 'x_bin'],
+    # The NeXus baseline numbers y from the top of the bank.
+    reverse=('y',),
     output_ndim=3,
     roi_support=False,
 )

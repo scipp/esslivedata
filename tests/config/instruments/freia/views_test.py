@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026 Scipp contributors (https://github.com/scipp)
-"""Tests for FREIA logical detector view transforms."""
+"""Tests for FREIA logical detector views."""
 
 import numpy as np
 import scipp as sc
@@ -10,6 +10,7 @@ from ess.livedata.config.instruments.freia.views import (
     get_multiblade_view,
     get_spectrum_view,
 )
+from tests.helpers.logical_view import project_pixels
 
 
 def _raw_counts() -> sc.DataArray:
@@ -54,3 +55,25 @@ def test_spectrum_view_sums_over_strips() -> None:
 
     assert spectrum.dims == ('blade', 'wire')
     assert spectrum.sum().value == folded.sum().value
+
+
+def test_registered_view_puts_blade_0_at_the_bottom_and_wire_0_upstream() -> None:
+    """Reverses blade and wire relative to the file's order.
+
+    No FREIA geometry file with pixel offsets is available to the tests. In
+    ``coda_freia_999999_00030902.hdf`` blade 0 is at the top and wire 0 at the
+    downstream end, see ``get_multiblade_view``. Reversing both makes y increase
+    with blade and wire index, and z increase with wire index.
+    """
+    first, last = detector_pixel_range
+    pixels = sc.DataArray(
+        sc.ones(sizes={'detector_number': last - first + 1}),
+        coords={'detector_number': sc.arange('detector_number', first, last + 1)},
+    )
+    view = project_pixels(
+        'freia', 'freia_multiblade_detector_view', 'multiblade_detector', pixels
+    )
+
+    blade, wire, strip = np.indices((32, 32, 64))
+    expected = 1 + 2048 * (31 - blade) + 64 * (31 - wire) + strip
+    np.testing.assert_array_equal(view.coords['detector_number'].values, expected)

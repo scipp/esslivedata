@@ -227,6 +227,7 @@ instrument.add_logical_view(
     transform=get_multiblade_view,
     roi_support=False,
     output_ndim=3,
+    reverse=('strip',),
     spectrum_view=SpectrumViewSpec(
         transform=_estia_spectrum_transform,
         output_dims=['blade', 'wire'],

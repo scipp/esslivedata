@@ -60,6 +60,7 @@ instrument.add_logical_view(
     transform=get_multiblade_view,
     roi_support=False,
     output_ndim=3,
+    reverse=('blade', 'wire'),
     spectrum_view=SpectrumViewSpec(
         transform=get_spectrum_view,
         output_dims=['blade', 'wire'],

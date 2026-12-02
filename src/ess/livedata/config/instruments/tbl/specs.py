@@ -30,7 +30,7 @@ from .views import (
     get_he3_spectrum,
     get_multiblade_spectrum,
     get_multiblade_view,
-    identity,
+    get_ngem_view,
     name_image_dims,
 )
 
@@ -138,6 +138,8 @@ instrument.add_logical_view(
     ),
     source_names=['timepix3'],
     transform=name_image_dims,
+    # NeXus x points left when looking downstream.
+    reverse=('x',),
     # No wavelength mode: the geometry file holds positions for the full panel
     # resolution, not for the downsampled grid the events are ingested at.
     roi_support=True,
@@ -154,6 +156,8 @@ instrument.add_logical_view(
     source_names=['multiblade'],
     wavelength=True,
     transform=get_multiblade_view,
+    # The geometry file numbers blade 0 at the top and wire 0 downstream.
+    reverse=('blade', 'wire'),
     # ROI geometries are rectangles and polygons on a 2D screen; this view is 3D.
     roi_support=False,
     output_ndim=3,
@@ -175,6 +179,8 @@ instrument.add_logical_view(
     source_names=['he3_bank_0', 'he3_bank_1'],
     wavelength=True,
     transform=get_he3_detector_view,
+    # The geometry file numbers tube 0 at -x, on the right looking downstream.
+    reverse=('tube',),
     roi_support=True,
     spectrum_view=SpectrumViewSpec(
         transform=get_he3_spectrum,
@@ -192,8 +198,11 @@ instrument.add_logical_view(
     ),
     source_names=['ngem'],
     wavelength=True,
-    transform=identity,
-    reduction_dim='dim_0',
+    transform=get_ngem_view,
+    reduction_dim='layer',
+    # The geometry file numbers y from the top, and x points left looking
+    # downstream.
+    reverse=('y', 'x'),
     roi_support=True,
     device_outputs=DETECTOR_VIEW_DEVICES,
 )
