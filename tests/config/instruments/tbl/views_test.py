@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 import scipp as sc
 import scippnexus as snx
-from ess.reduce.nexus.types import EmptyDetector, Filename, NeXusName, SampleRun
+from ess.reduce.nexus.types import (
+    EmptyDetector,
+    Filename,
+    NeXusName,
+    SampleRun,
+    TransformationOverrides,
+)
 from ess.reduce.nexus.workflow import GenericNeXusWorkflow
 from scipp.testing import assert_identical
 
@@ -76,10 +82,19 @@ def test_multiblade_detector_number_matches_documented_formula(multiblade) -> No
 
 
 def _lab_positions(source_name: str) -> sc.DataArray:
-    """Lab-frame pixel positions of a detector bank, in the geometry file's shape."""
+    """Lab-frame pixel positions of a detector bank, in the geometry file's shape.
+
+    The distance along the beam is streamed and does not affect the orientation.
+    """
     workflow = GenericNeXusWorkflow(run_types=[SampleRun], monitor_types=[])
     workflow[Filename[SampleRun]] = get_nexus_geometry_filename('tbl')
     workflow[NeXusName[snx.NXdetector]] = source_name
+    workflow[TransformationOverrides[snx.NXdetector, SampleRun]] = {
+        f'/entry/instrument/{source_name}/z_distance': sc.DataArray(
+            sc.array(dims=['time'], values=[1.0], unit='m'),
+            coords={'time': sc.datetimes(dims=['time'], values=[0], unit='ns')},
+        )
+    }
     detector = workflow.compute(EmptyDetector[SampleRun])
     position = detector.coords['position']
     return sc.DataArray(

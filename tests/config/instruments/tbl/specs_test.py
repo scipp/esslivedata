@@ -37,7 +37,7 @@ def _park_live_axes(component: sc.DataGroup) -> None:
 # component as a plain DataGroup. Positions still resolve from depends_on.
 @pytest.mark.filterwarnings('ignore:Failed to load:UserWarning')
 def test_positions_shown_in_descriptions_match_geometry_file() -> None:
-    """The view descriptions warn users with these positions; they must state
+    """The monitor description warns users with these positions; they must state
     what wavelength mode actually computes with."""
     with snx.File(get_nexus_geometry_filename('tbl')) as f:
         instrument = f['entry/instrument']
