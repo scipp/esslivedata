@@ -89,16 +89,20 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
 
 
 def get_he3_detector_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
-    """Name the He3 bank's dims and put its tubes side by side.
+    """Name the He3 bank's dims and stack its tubes on top of each other.
 
-    A bank is 4 vertical tubes of 100 pixels each. The geometry file has dims
-    ``(dim_0, dim_1)`` = ``(tube, pixel)``, with ``pixel`` running up and tube 0 at
-    -x. The image is ``(pixel, tube)``, so pixels run up the screen and tubes across
-    it. NeXus x points left when looking downstream, so tube 0 is the rightmost
-    tube and the view is registered with ``tube`` reversed (``reverse`` in
-    ``specs.py``) to show the bank as seen from the sample.
+    A bank is 4 horizontal tubes of 100 pixels each, with dims ``(tube, pixel)``.
+
+    The geometry file is wrong: it draws the tubes vertical. Its dims are
+    ``(dim_0, dim_1)`` = ``(tube, pixel)``, with ``pixel`` along NeXus y and the
+    tubes side by side along x, and no rotation in the transformation chain. The
+    instrument scientists report the tubes are mounted horizontal. We assume the
+    file has x and y swapped, so tube 0 is the bottom tube and ``pixel`` runs along
+    +x, which points left when looking downstream. The view is registered with
+    ``pixel`` reversed (``reverse`` in ``specs.py``) to show the bank as seen from
+    the sample. Neither direction has been confirmed on the instrument.
     """
-    return da.rename_dims(dim_0='tube', dim_1='pixel').transpose(['pixel', 'tube'])
+    return da.rename_dims(dim_0='tube', dim_1='pixel')
 
 
 def get_ngem_view(da: sc.DataArray, source_name: str) -> sc.DataArray:

@@ -174,8 +174,9 @@ instrument.add_logical_view(
     source_names=['he3_bank_0', 'he3_bank_1'],
     wavelength=True,
     transform=get_he3_detector_view,
-    # The geometry file numbers tube 0 at -x, on the right looking downstream.
-    reverse=('tube',),
+    # Pixel 0 is on the right looking downstream, assuming the geometry file has
+    # x and y swapped (see get_he3_detector_view).
+    reverse=('pixel',),
     roi_support=True,
     spectrum_view=SpectrumViewSpec(
         transform=get_he3_spectrum,
