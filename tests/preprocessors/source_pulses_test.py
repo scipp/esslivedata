@@ -20,7 +20,7 @@ from ess.livedata.preprocessors.detector_data import DetectorPreprocessorFactory
 from ess.livedata.preprocessors.to_nxevent_data import DetectorEvents, MonitorEvents
 
 REFERENCE = sc.datetime('2026-11-30T08:00:00', unit='ns')
-STRIDE = 14
+TICKS_PER_PULSE = 14
 TICK_NS = 1e9 / 14
 #: Arrival times after the beam pulse, in ns. Two of them fall into later ticks.
 TOA_NS = np.array([10_000_000, 60_000_000, 100_000_000, 900_000_000])
@@ -36,8 +36,8 @@ def _etz_ns(tick: int) -> int:
 def _messages(*, detector: bool) -> list[tuple[Timestamp, MonitorEvents]]:
     """One message per tick, scenario B labelling of ``TOA_NS`` from every pulse."""
     messages = []
-    for tick in range(1, PULSES * STRIDE):
-        since_pulse = tick % STRIDE
+    for tick in range(1, PULSES * TICKS_PER_PULSE):
+        since_pulse = tick % TICKS_PER_PULSE
         toa = TOA_NS[TOA_NS // TICK_NS == since_pulse]
         offset = np.round(toa - since_pulse * TICK_NS).astype('int64')
         pixel = np.arange(len(offset), dtype='int32') % PIXELS
@@ -92,14 +92,14 @@ def _monitor_events(source_pulses: SourcePulses) -> sc.DataArray:
     return preprocessor.get()
 
 
-ONE_HZ = SourcePulses(stride=STRIDE, reference=REFERENCE)
+ONE_HZ = SourcePulses(rate=sc.scalar(1.0, unit='Hz'), reference=REFERENCE)
 
 
 def _expected_etz() -> sc.Variable:
     """The beam pulses, including the one before the first message."""
     return sc.array(
         dims=['event_time_zero'],
-        values=[_etz_ns(pulse * STRIDE) for pulse in range(PULSES)],
+        values=[_etz_ns(pulse * TICKS_PER_PULSE) for pulse in range(PULSES)],
         unit='ns',
         dtype='datetime64',
     )
@@ -163,6 +163,6 @@ def test_monitor_events_are_rebinned_to_source_pulses() -> None:
 def test_default_source_pulses_keep_one_bin_per_tick() -> None:
     events = _monitor_events(SourcePulses())
 
-    assert events.sizes == {'event_time_zero': PULSES * STRIDE - 1}
+    assert events.sizes == {'event_time_zero': PULSES * TICKS_PER_PULSE - 1}
     offset = events.bins.concat().value.coords['event_time_offset']
     assert offset.max().value < TICK_NS

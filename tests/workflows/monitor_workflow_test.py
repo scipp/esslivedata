@@ -607,7 +607,8 @@ class TestRegisterMonitorWorkflowSpecs:
             name='test_inst_reduced_rate',
             monitors=['monitor_1'],
             source_pulses=SourcePulses(
-                stride=14, reference=sc.datetime('2026-11-30T08:00:00', unit='ns')
+                rate=sc.scalar(1.0, unit='Hz'),
+                reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
             ),
         )
         handle = register_monitor_workflow_specs(instrument, source_names=['monitor_1'])

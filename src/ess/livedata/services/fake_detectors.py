@@ -68,7 +68,7 @@ class FakeDetectorSource(MessageSource[sc.Dataset]):
         source_pulses = instrument_registry[instrument].source_pulses
         self._pulses = (
             None
-            if source_pulses.stride == 1
+            if source_pulses.ticks_per_pulse == 1
             else FakeSourcePulses(source_pulses, self._rng)
         )
         self._bank_scales: dict[str, float] = {}

@@ -266,7 +266,8 @@ class TestNoChopperWorkflow:
         self, no_chopper_geometry: Path
     ) -> None:
         source_pulses = SourcePulses(
-            stride=14, reference=sc.datetime('2026-11-30T08:00:00', unit='ns')
+            rate=sc.scalar(1.0, unit='Hz'),
+            reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
         )
         wf = _build_no_chopper_workflow(no_chopper_geometry, source_pulses)
         wf.accumulate(_trigger(), start_time=0, end_time=1)

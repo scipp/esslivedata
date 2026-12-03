@@ -27,7 +27,7 @@ from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_st
 from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
 from ess.livedata.config.models import ROI, Interval, RectangleROI
-from ess.livedata.config.source_pulses import REFERENCE_ENV_VAR, STRIDE_ENV_VAR
+from ess.livedata.config.source_pulses import RATE_ENV_VAR, REFERENCE_ENV_VAR
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.config.workflow_spec import JobId, WorkflowConfig
 from ess.livedata.core.context_outputs import ContextOutputExtractor
@@ -1168,7 +1168,7 @@ class TestBifrostQMap:
 
 
 _TICK_NS = 1e9 / 14
-_ONE_HZ_STRIDE = 14
+_ONE_HZ_TICKS_PER_PULSE = 14
 _ONE_HZ_REFERENCE = '2026-11-30T08:00:00'
 
 
@@ -1185,7 +1185,7 @@ def tbl_1hz() -> Instrument:
 
     package = f'{instruments_package.__name__}.tbl'
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(STRIDE_ENV_VAR, str(_ONE_HZ_STRIDE))
+        mp.setenv(RATE_ENV_VAR, '1')
         mp.setenv(REFERENCE_ENV_VAR, _ONE_HZ_REFERENCE)
         mp.setattr(instrument_registry, 'data', {})
         mp.delattr(instruments_package, 'tbl', raising=False)
@@ -1194,7 +1194,7 @@ def tbl_1hz() -> Instrument:
         get_config('tbl')
         instrument = instrument_registry['tbl']
         instrument.load_factories()
-    assert instrument.source_pulses.stride == _ONE_HZ_STRIDE
+    assert instrument.source_pulses.ticks_per_pulse == _ONE_HZ_TICKS_PER_PULSE
     return instrument
 
 
@@ -1223,7 +1223,7 @@ def _scenario_b_batch(
     )
     preprocessor = factory.make_preprocessor(stream)
     tick = (toa_ns // _TICK_NS).astype(int)
-    for k in range(_ONE_HZ_STRIDE):
+    for k in range(_ONE_HZ_TICKS_PER_PULSE):
         selected = tick == k
         offset = np.round(toa_ns[selected] - k * _TICK_NS).astype('int64')
         events = (
@@ -1277,7 +1277,9 @@ def tbl_1hz_tables_40_angstrom(tbl_1hz: Instrument) -> dict[str, sc.DataArray]:
     return _parked_tables(tbl_1hz, max_wavelength=40.0)
 
 
-#: Flight path of every he3_bank_0 pixel, within 2 cm.
+#: Distance readback of every TBL detector, along the beam from the sample.
+_Z_DISTANCE_M = 1.0
+#: Flight path of every he3_bank_0 pixel at ``_Z_DISTANCE_M``, within 2 cm.
 _HE3_LTOTAL_M = 16.007
 
 
@@ -1318,6 +1320,7 @@ def _he3_wavelength_spectrum(
                     _spec_id(instrument, view), source_name
                 ),
                 DETECTOR_STREAM: table,
+                f'{source_name}/z_distance': _nxlog(_Z_DISTANCE_M, 'm'),
             },
         ),
         finalize=True,
@@ -1366,6 +1369,7 @@ class TestTblAtReducedSourceRate:
 
         job = _create_job(tbl_1hz, view, source_name, params)
         context = tbl_1hz.bound_context_defaults(_spec_id(tbl_1hz, view), source_name)
+        context[f'{source_name}/z_distance'] = _nxlog(_Z_DISTANCE_M, 'm')
         # One rectangle around the whole image, for views that have ROIs.
         for stream in context:
             if stream.endswith('/roi_rectangle'):
@@ -1435,7 +1439,7 @@ class TestTblAtReducedSourceRate:
         the source emits, so they are dropped. Read relative to their own tick,
         they would pass for fast neutrons."""
         wavelengths = np.repeat([2.5, 5.5, 9.5, 13.5], 10)
-        late_ns = np.arange(1, _ONE_HZ_STRIDE) * _TICK_NS + 20e6
+        late_ns = np.arange(1, _ONE_HZ_TICKS_PER_PULSE) * _TICK_NS + 20e6
         total, spectrum = _he3_wavelength_spectrum(
             tbl_1hz,
             tbl_1hz_tables[DETECTOR_STREAM],
