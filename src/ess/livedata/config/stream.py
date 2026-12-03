@@ -407,12 +407,19 @@ def _detect_devices(parsed: dict[str, Stream]) -> dict[str, _DetectedDevice]:
 
 
 #: Kafka topic suffixes with a PROD ACL grant for f144 log streams, plus
-#: ``tn_data_general`` which is authorized outright. PROD topic authorization
-#: is temporarily incomplete; entries in a ``streams_parsed`` module whose
-#: topic falls outside this set are dropped by :func:`filter_authorized_streams`
-#: so instruments do not attempt to subscribe to a topic they cannot read.
-_AUTHORIZED_TOPIC_SUFFIXES: tuple[str, ...] = ('_choppers', '_motion', '_sample_env')
+#: individual topics authorized outright. PROD topic authorization is temporarily
+#: incomplete; entries in a ``streams_parsed`` module whose topic is not covered
+#: are dropped by :func:`filter_authorized_streams` so instruments do not attempt
+#: to subscribe to a topic they cannot read.
+_AUTHORIZED_TOPIC_SUFFIXES: tuple[str, ...] = (
+    '_choppers',
+    '_motion',
+    '_nicos_devices',
+    '_sample_env',
+)
 _AUTHORIZED_TOPICS: frozenset[str] = frozenset({'tn_data_general'})
+#: Topics without a grant although they carry an authorized suffix.
+_UNAUTHORIZED_TOPICS: frozenset[str] = frozenset({'coda_nicos_devices'})
 
 
 def filter_authorized_streams(parsed: dict[str, Stream]) -> dict[str, Stream]:
@@ -420,9 +427,9 @@ def filter_authorized_streams(parsed: dict[str, Stream]) -> dict[str, Stream]:
 
     Temporary workaround for an incomplete PROD topic authorization list:
     keeps only entries whose ``topic`` is ``tn_data_general`` or ends in
-    ``_choppers``, ``_motion``, or ``_sample_env``. Remove this filtering
-    once PROD ACLs cover the full topic set used by ``streams_parsed``
-    modules.
+    ``_choppers``, ``_motion``, ``_nicos_devices``, or ``_sample_env``, except
+    for ``coda_nicos_devices``. Remove this filtering once PROD ACLs cover the
+    full topic set used by ``streams_parsed`` modules.
 
     Parameters
     ----------
@@ -442,6 +449,7 @@ def filter_authorized_streams(parsed: dict[str, Stream]) -> dict[str, Stream]:
         or (
             stream.topic is not None
             and stream.topic.endswith(_AUTHORIZED_TOPIC_SUFFIXES)
+            and stream.topic not in _UNAUTHORIZED_TOPICS
         )
     }
 
