@@ -9,7 +9,8 @@ from ess.livedata.preprocessors.to_nxevent_data import MonitorEvents, ToNXevent_
 from ess.livedata.services.fake_source_pulses import TICK_NS, FakeSourcePulses
 
 SOURCE_PULSES = SourcePulses(
-    stride=14, reference=sc.datetime('2026-01-01T00:00:00', unit='ns')
+    rate=sc.scalar(1.0, unit='Hz'),
+    reference=sc.datetime('2026-01-01T00:00:00', unit='ns'),
 )
 
 
