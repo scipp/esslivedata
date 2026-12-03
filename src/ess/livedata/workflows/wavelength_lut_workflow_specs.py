@@ -30,9 +30,9 @@ class Pulse(pydantic.BaseModel):
     """Pulse stride, the number of source pulses per frame.
 
     A stride above one describes pulse-skipping choppers. The source pulse
-    period is not a parameter: it is the instrument's
-    :attr:`~ess.livedata.config.instrument.Instrument.source_pulses`, which the
-    event data are rebinned to as well.
+    period is not a parameter: it is the source pulse pattern the event data are
+    rebinned to as well, derived from the timing stream or set by
+    :attr:`~ess.livedata.config.instrument.Instrument.source_pulses_override`.
     """
 
     auto_stride: bool = pydantic.Field(

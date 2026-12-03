@@ -12,8 +12,6 @@ declares ``choppers``: the spec-scope ``SpecHandle.add_context_binding``\\ s
 
 from __future__ import annotations
 
-import uuid
-
 import numpy as np
 import pytest
 import scipp as sc
@@ -24,16 +22,13 @@ from ess.livedata.config.chopper import (
 )
 from ess.livedata.config.instrument import instrument_registry
 from ess.livedata.config.instruments import get_config
-from ess.livedata.config.workflow_spec import JobId, WorkflowConfig
-from ess.livedata.core.job import JobData
-from ess.livedata.core.job_manager import JobFactory
-from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.workflows.wavelength_lut_workflow_specs import (
     CHOPPER_CASCADE_SOURCE,
     WAVELENGTH_BANDS_OUTPUT,
     CascadeBands,
     WavelengthLutParams,
 )
+from tests.helpers.lut_jobs import create_job, run_lut_job
 
 pytestmark = pytest.mark.slow
 
@@ -62,61 +57,24 @@ def _any_component_table(result) -> sc.DataArray:
     return next(iter(tables.values()))
 
 
-def _create_lut_job(instrument, params=None) -> tuple:
-    workflow_id = next(
-        w for w in instrument.workflow_factory if w.name == 'wavelength_lut'
-    )
-    job_id = JobId(source_name=CHOPPER_CASCADE_SOURCE, job_number=uuid.uuid4())
-    config = WorkflowConfig.from_params(
-        workflow_id=workflow_id, job_id=job_id, params=params, aux_source_names=None
-    )
-    service = instrument.workflow_factory.get_service(workflow_id)
-    return JobFactory(instrument, service_name=service).create(
-        job_id=job_id, config=config
-    )
-
-
-def _nxlog(value: float, unit: str | None) -> sc.DataArray:
-    t = sc.epoch(unit='ns') + sc.arange('time', 3, unit='ns')
-    return sc.DataArray(
-        sc.full(value=value, sizes={'time': 3}, unit=unit), coords={'time': t}
-    )
-
-
 def test_spec_scope_bindings_define_gating_set(instrument) -> None:
-    job = _create_lut_job(instrument)
-    expected = {
+    job = create_job(instrument, 'wavelength_lut', CHOPPER_CASCADE_SOURCE)
+    setpoints = {
         stream(chopper)
         for chopper in instrument.choppers
         for stream in (speed_setpoint_stream, delay_setpoint_stream)
     }
-    # Nothing seen yet → every per-chopper setpoint stream gates the job.
-    assert job.missing_context(set()) == expected
+    timing = {instrument.source_pulse_stream}
+    # Every binding gates (ADR 0002). The JobManager satisfies the timing stream
+    # with its default, so only the chopper setpoints hold the job back.
+    assert job.missing_context(set()) == setpoints | timing
+    assert set(job.context_defaults) == timing
 
 
 def test_chopper_lut_computes_from_context_and_trigger(instrument) -> None:
-    params = WavelengthLutParams(
-        cascade_bands=CascadeBands(distances='7.0, 12.0')
-    ).model_dump()
-    job = _create_lut_job(instrument, params=params)
-    aux = {}
-    for chopper in instrument.choppers:
-        speed_unit = instrument.streams[speed_setpoint_stream(chopper)].units
-        delay_unit = instrument.streams[delay_setpoint_stream(chopper)].units
-        aux[speed_setpoint_stream(chopper)] = _nxlog(14.0, speed_unit)
-        aux[delay_setpoint_stream(chopper)] = _nxlog(0.0, delay_unit)
-    data = JobData(
-        start_time=Timestamp.from_ns(0),
-        end_time=Timestamp.from_ns(1),
-        primary_data={CHOPPER_CASCADE_SOURCE: _nxlog(1.0, None)},
-        aux_data=aux,
-    )
+    params = WavelengthLutParams(cascade_bands=CascadeBands(distances='7.0, 12.0'))
+    result = run_lut_job(instrument, delays={}, params=params)
 
-    reply, result = job.process(data, finalize=True)
-
-    assert not reply.has_error, reply.error_message
-    assert result is not None
-    assert result.error_message is None, result.error_message
     lut = _any_component_table(result)
     assert lut.dims == ('distance', 'event_time_offset')
     assert lut.unit == sc.units.angstrom

@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 
+import json
 import logging
 import uuid
 
+import numpy as np
 import pytest
 import scipp as sc
+from streaming_data_types import eventdata_ev44
 from structlog.testing import capture_logs
 
 from ess.livedata.config import instrument_registry, workflow_spec
+from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS, TICK_NS
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.job_manager import JobAction, JobCommand
 from ess.livedata.core.message import StreamKind
+from ess.livedata.kafka.message_adapter import FakeKafkaMessage
 from ess.livedata.services.detector_data import make_detector_service_builder
 from tests.helpers.livedata_app import LivedataApp
 
@@ -469,3 +474,130 @@ def test_message_that_cannot_be_decoded_is_ignored(
     error_logs = [log for log in captured if log['log_level'] == 'error']
     assert any("Error adapting message" in log['event'] for log in error_logs)
     assert any("unpack_from requires a buffer" in str(log) for log in error_logs)
+
+
+class TestTblFollowsTheSourcePulseStream:
+    """TBL derives its source pulse pattern from the accelerator timing stream.
+
+    Without an override in the environment, the service rebins event data to the
+    pattern of the timing stream it receives. The TOA view's default edges span
+    one source period of the data, and a change of the pattern resets
+    cumulative outputs.
+    """
+
+    SOURCE_NAME = 'he3_bank_0'
+    #: An exact tick, small enough for the float seconds of the log helper.
+    START_NS = 1000 * 1_000_000_000
+
+    @pytest.fixture
+    def app(self) -> LivedataApp:
+        app = make_detector_app('tbl')
+        assert instrument_registry['tbl'].source_pulses_override is None
+        workflow_id, _ = _get_workflow_from_registry('tbl', name='he3_detector_view')
+        app.publish_config_message(
+            workflow_spec.WorkflowConfig(
+                identifier=workflow_id,
+                job_id=_job_id(self.SOURCE_NAME),
+                params=_UNWEIGHTED,
+            )
+        )
+        # The view waits for the detector's distance readback.
+        app.publish_log_message(
+            source_name=f'{self.SOURCE_NAME}/z_distance',
+            time=self.START_NS / 1e9,
+            value=1.0,
+        )
+        app.service.step()
+        return app
+
+    def _publish_timing(self, app: LivedataApp, times_ns: list[int]) -> None:
+        stream = instrument_registry['tbl'].source_pulse_stream
+        for count, time_ns in enumerate(times_ns):
+            # The PV is timestamped a few ns after the ETZ of the beam tick.
+            app.publish_log_message(
+                source_name=stream, time=(time_ns + 11) / 1e9, value=count
+            )
+        app.service.step()
+
+    def _publish_events(
+        self, app: LivedataApp, *, pulse_ns: int, toa_ns: np.ndarray
+    ) -> None:
+        """Events arriving ``toa_ns`` after a pulse, one message per 14 Hz tick."""
+        detector_number = instrument_registry['tbl'].get_detector_number(
+            self.SOURCE_NAME
+        )
+        pixel_id = np.resize(detector_number.values.ravel(), len(toa_ns))
+        tick = (toa_ns // TICK_NS).astype(int)
+        for k in np.unique(tick):
+            etz = pulse_ns + round(k * TICK_NS)
+            selected = tick == k
+            app.consumer.add_message(
+                FakeKafkaMessage(
+                    value=eventdata_ev44.serialise_ev44(
+                        source_name=self.SOURCE_NAME,
+                        message_id=int(k),
+                        reference_time=[etz],
+                        reference_time_index=[0],
+                        time_of_flight=np.round(toa_ns[selected] - k * TICK_NS),
+                        pixel_id=pixel_id[selected].astype('int32'),
+                    ),
+                    topic=app.detector_topic,
+                    timestamp=etz,
+                )
+            )
+        app.service.step()
+
+    def _outputs(self, app: LivedataApp) -> dict[str, sc.DataArray]:
+        messages = _data_messages(app.sink)
+        names = [
+            json.loads(m.stream.name)['output_name']
+            for m in messages[-_n_outputs('tbl', name='he3_detector_view') :]
+        ]
+        return dict(zip(names, (m.value for m in messages[-len(names) :]), strict=True))
+
+    def test_toa_view_spans_the_second_after_a_pulse_at_1_hz(
+        self, app: LivedataApp
+    ) -> None:
+        second = 1_000_000_000
+        self._publish_timing(
+            app, [self.START_NS + k * second for k in range(EVIDENCE_SPACINGS + 1)]
+        )
+        toa_ns = np.linspace(1e6, 999e6, 400)
+        self._publish_events(
+            app, pulse_ns=self.START_NS + EVIDENCE_SPACINGS * second, toa_ns=toa_ns
+        )
+
+        spectrum = self._outputs(app)['spectrum_view']
+        edges = spectrum.coords['time_of_arrival'].to(unit='ms')
+        assert sc.identical(edges[0], sc.scalar(0.0, unit='ms'))
+        assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))
+        assert spectrum.sum().value == len(toa_ns)
+
+    def test_change_of_source_rate_resets_cumulative(self, app: LivedataApp) -> None:
+        second = 1_000_000_000
+        self._publish_timing(
+            app, [self.START_NS + k * second for k in range(EVIDENCE_SPACINGS + 1)]
+        )
+        self._publish_events(
+            app,
+            pulse_ns=self.START_NS + EVIDENCE_SPACINGS * second,
+            toa_ns=np.linspace(1e6, 999e6, 400),
+        )
+        assert self._outputs(app)['counts_total_cumulative'].value == 400
+
+        back_to_14_hz = self.START_NS + (EVIDENCE_SPACINGS + 1) * second
+        self._publish_timing(
+            app,
+            [back_to_14_hz + round(k * TICK_NS) for k in range(EVIDENCE_SPACINGS + 1)],
+        )
+        toa_ns = np.linspace(1e6, 70e6, 100)
+        self._publish_events(
+            app,
+            pulse_ns=back_to_14_hz + round((EVIDENCE_SPACINGS + 1) * TICK_NS),
+            toa_ns=toa_ns,
+        )
+
+        outputs = self._outputs(app)
+        assert outputs['counts_total_cumulative'].value == len(toa_ns)
+        edges = outputs['spectrum_view'].coords['time_of_arrival'].to(unit='ms')
+        assert sc.allclose(edges[-1], sc.scalar(1000 / 14, unit='ms'))

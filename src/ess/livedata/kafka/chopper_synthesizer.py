@@ -15,11 +15,13 @@ already-adapted source (i.e. domain-level :class:`Message` objects) and:
 - When every configured chopper has both a cached ``rotation_speed_setpoint``
   and a stable ``delay_setpoint``, emits a synthetic primary tick on the
   ``chopper_cascade`` logical stream — but only on cycles where one of those
-  inputs actually changed.
+  inputs, or the source pulse pattern, actually changed. The lookup table
+  derives the pattern from its own context, the timing stream; the tick is what
+  makes it recompute.
 
-For chopperless instruments (empty ``chopper_names``) it emits exactly one
-vacuous ``chopper_cascade`` tick on the first ``get_messages`` call and is
-otherwise a passthrough.
+For chopperless instruments (empty ``chopper_names``) it emits one vacuous
+``chopper_cascade`` tick on the first ``get_messages`` call and one per change of
+the source pulse pattern, and is otherwise a passthrough.
 
 Permanent vs. provisional
 --------------------------
@@ -68,6 +70,7 @@ from ..config.chopper import (
     delay_setpoint_stream,
     speed_setpoint_stream,
 )
+from ..config.source_pulses import SourcePulseTracker
 from ..core.message import Message, MessageSource, StreamId, StreamKind
 from ..core.timestamp import Timestamp
 from ..preprocessors.accumulators import LogData
@@ -173,10 +176,14 @@ class ChopperSynthesizer(MessageSource[Message]):
 
     - ``chopper_names`` empty (chopperless instrument): emit one vacuous
       ``chopper_cascade`` tick on the first ``get_messages`` call, then
-      passthrough.
+      passthrough, except for a tick on each change of ``source_pulses``.
     - ``chopper_names`` non-empty: per-chopper plateau detection on delay,
       pass-through-with-cache for rotation_speed_setpoint, conditional
       ``chopper_cascade`` emission once all choppers are locked.
+
+    ``source_pulses`` is the service's source pulse pattern, kept current by a
+    :class:`~ess.livedata.kafka.source_pulse_observer.SourcePulseObserver`
+    wrapped inside this synthesizer. A change counts as an input change.
     """
 
     def __init__(
@@ -186,8 +193,11 @@ class ChopperSynthesizer(MessageSource[Message]):
         chopper_names: Sequence[str] = (),
         delay_window_size: int = 5,
         delay_atol: float = 1000.0,
+        source_pulses: SourcePulseTracker | None = None,
     ) -> None:
         self._wrapped = wrapped
+        self._source_pulses = source_pulses
+        self._pulses = None if source_pulses is None else source_pulses.current
         self._chopper_names = tuple(chopper_names)
         self._states: dict[str, _ChopperState] = {
             name: _ChopperState(
@@ -217,18 +227,24 @@ class ChopperSynthesizer(MessageSource[Message]):
         synthetic: list[Message] = []
         forwarded: list[Message] = []
 
-        if not self._chopper_names and not self._emitted_initial_tick:
-            self._emitted_initial_tick = True
-            synthetic.append(_make_chopper_cascade_message())
-            logger.info('chopper_cascade_initial_tick_emitted')
-
         any_input_changed = False
         for msg in self._wrapped.get_messages():
             forwarded.append(msg)
             if self._handle_chopper_message(msg, synthetic):
                 any_input_changed = True
+        if self._source_pulses is not None and (
+            self._source_pulses.current is not self._pulses
+        ):
+            self._pulses = self._source_pulses.current
+            any_input_changed = True
 
-        if self._chopper_names:
+        if not self._chopper_names:
+            if any_input_changed or not self._emitted_initial_tick:
+                synthetic.append(_make_chopper_cascade_message())
+            if not self._emitted_initial_tick:
+                self._emitted_initial_tick = True
+                logger.info('chopper_cascade_initial_tick_emitted')
+        else:
             all_locked = all(s.is_locked() for s in self._states.values())
             if any_input_changed and all_locked:
                 synthetic.append(_make_chopper_cascade_message())

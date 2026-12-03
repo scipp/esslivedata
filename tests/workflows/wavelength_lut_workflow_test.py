@@ -24,9 +24,11 @@ from scippneutron.chopper import DiskChopper
 from structlog.testing import capture_logs
 
 from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_stream
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS, SourcePulses
 from ess.livedata.kafka.scipp_da00_compat import da00_to_scipp, scipp_to_da00
 from ess.livedata.workflows.wavelength_lut_workflow import (
+    EMPTY_SOURCE_PULSE_LOG,
+    SourcePulseLog,
     close_non_synced_disk_choppers_and_log,
     create_wavelength_lut_workflow,
     make_chopper_setpoint_keys,
@@ -279,6 +281,38 @@ class TestNoChopperWorkflow:
         assert int(table.coords['pulse_stride'].value) == 1
         assert table.coords['event_time_offset'][-1].to(unit='s') >= sc.scalar(
             1.0, unit='s'
+        )
+
+    @pytest.mark.parametrize(
+        ('spacing_s', 'period_s'), [(1.0, 1.0), (1 / 14, 1 / 14), (None, 1 / 14)]
+    )
+    def test_period_follows_the_timing_stream(
+        self, no_chopper_geometry: Path, spacing_s: float | None, period_s: float
+    ) -> None:
+        wf = create_wavelength_lut_workflow(
+            params=_params(),
+            source_pulses=None,
+            setpoint_keys={},
+            nexus_filename=str(no_chopper_geometry),
+            detector_ranges=DETECTOR_RANGES,
+            monitor_ranges=[],
+        )
+        wf.add_context_keys({'timing': SourcePulseLog})
+        wf.build()
+        log = EMPTY_SOURCE_PULSE_LOG
+        if spacing_s is not None:
+            spacings = sc.arange('time', float(EVIDENCE_SPACINGS + 1), unit='s')
+            time = sc.datetime('2026-11-30T08:00:00', unit='ns') + (
+                spacings * spacing_s
+            ).to(unit='ns', dtype='int64')
+            log = sc.DataArray(
+                sc.arange('time', len(time), unit=None), coords={'time': time}
+            )
+        wf.accumulate({'timing': log, **_trigger()}, start_time=0, end_time=1)
+        table = wf.finalize()[DETECTOR_LUT_OUTPUT]
+
+        assert_allclose(
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(period_s, unit='s')
         )
 
     def test_clear_then_retrigger_produces_fresh_table(

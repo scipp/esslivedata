@@ -14,6 +14,7 @@ from ess.livedata.config.chopper import (
     delay_setpoint_stream,
     speed_setpoint_stream,
 )
+from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS, SourcePulseTracker
 from ess.livedata.core.message import Message, MessageSource, StreamId, StreamKind
 from ess.livedata.kafka.chopper_synthesizer import (
     CHOPPER_CASCADE_STREAM,
@@ -310,3 +311,22 @@ def test_multi_chopper_cascade_only_when_all_locked(single_chopper):
     # c2 speed arrives → all locked → cascade.
     after_c2_speed = list(src.get_messages())
     assert any(m.stream == CHOPPER_CASCADE_STREAM for m in after_c2_speed)
+
+
+# ---------------------------------------------------------------------------
+# Source pulse pattern
+# ---------------------------------------------------------------------------
+
+
+def test_change_of_source_pulse_pattern_emits_cascade_tick_once():
+    tracker = SourcePulseTracker()
+    src = ChopperSynthesizer(FakeSource([[], [], []]), source_pulses=tracker)
+    list(src.get_messages())  # initial tick
+    for k in range(EVIDENCE_SPACINGS + 1):
+        tracker.add_update(k * 1_000_000_000)
+
+    second = list(src.get_messages())
+    third = list(src.get_messages())
+
+    assert _stream_names(second) == [CHOPPER_CASCADE_STREAM.name]
+    assert third == []

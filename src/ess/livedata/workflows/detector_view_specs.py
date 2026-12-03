@@ -24,7 +24,6 @@ import scipp as sc
 from .. import parameter_models
 from ..config import models
 from ..config.roi_names import DETECTOR_PIXELS_COORD
-from ..config.source_pulses import SourcePulses
 from ..config.spectral_coords import (
     spectral_edges_template_coords,
     spectral_range_template_coords,
@@ -134,11 +133,7 @@ class TOAHistogramFields(pydantic.BaseModel):
         description="Time of arrival range filter.",
         default=parameter_models.TOARange(),
     )
-    #: Specs registered by an instrument replace this default with one period
-    #: of the instrument's source pulses, see ``with_toa_edges_period``.
-    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field(
-        SourcePulses().period
-    )
+    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field()
 
 
 class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):

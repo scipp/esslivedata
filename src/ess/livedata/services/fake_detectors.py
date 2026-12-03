@@ -13,7 +13,7 @@ import structlog
 from streaming_data_types import area_detector_ad00, eventdata_ev44
 
 from ess.livedata import Message, MessageSource, Service, StreamId, StreamKind
-from ess.livedata.config import config_names, instrument_registry
+from ess.livedata.config import config_names
 from ess.livedata.config.config_loader import load_config
 from ess.livedata.config.instruments import get_config
 from ess.livedata.config.streams import stream_kind_to_topic
@@ -26,7 +26,10 @@ from ess.livedata.kafka.sink import (
     SerializedMessage,
 )
 from ess.livedata.logging_config import configure_logging
-from ess.livedata.services.fake_source_pulses import FakeSourcePulses
+from ess.livedata.services.fake_source_pulses import (
+    FakeSourcePulses,
+    fake_source_pulses,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -65,7 +68,7 @@ class FakeDetectorSource(MessageSource[sc.Dataset]):
         self._rng = np.random.default_rng()
         self._tof = sc.linspace('tof', 0, 71_000_000, num=50, unit='ns')
         self._interval_ns = interval_ns
-        source_pulses = instrument_registry[instrument].source_pulses
+        source_pulses = fake_source_pulses()
         self._pulses = (
             None
             if source_pulses.ticks_per_pulse == 1

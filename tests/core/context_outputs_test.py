@@ -21,6 +21,7 @@ from streaming_data_types import dataarray_da00
 
 from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
+from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.config.workflow_spec import (
     REDUCTION,
@@ -242,7 +243,9 @@ def test_context_stream_is_preprocessed_as_a_retained_context_value(
 ) -> None:
     """The JobManager gate and the context cache both key off ``is_context``,
     so the accumulator for this kind must be a context accumulator."""
-    factory = DetectorPreprocessorFactory(instrument=dummy_instrument)
+    factory = DetectorPreprocessorFactory(
+        instrument=dummy_instrument, source_pulses=SourcePulseTracker()
+    )
 
     accumulator = factory.make_preprocessor(
         StreamId(kind=StreamKind.LIVEDATA_CONTEXT, name='wavelength_lut/x')

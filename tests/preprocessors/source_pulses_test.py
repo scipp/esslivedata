@@ -12,7 +12,13 @@ import pytest
 import scipp as sc
 
 from ess.livedata.config.instrument import Instrument
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import (
+    EVIDENCE_SPACINGS,
+    SOURCE_PERIOD_COORD,
+    SOURCE_PULSE_REFERENCE_COORD,
+    SourcePulses,
+    SourcePulseTracker,
+)
 from ess.livedata.core.message import StreamId, StreamKind
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.data_reduction import ReductionPreprocessorFactory
@@ -50,10 +56,8 @@ def _messages(*, detector: bool) -> list[tuple[Timestamp, MonitorEvents]]:
     return messages
 
 
-def _instrument(source_pulses: SourcePulses, *, downsample: bool) -> Instrument:
-    instrument = Instrument(
-        name='test', detector_names=['det'], source_pulses=source_pulses
-    )
+def _instrument(*, downsample: bool) -> Instrument:
+    instrument = Instrument(name='test', detector_names=['det'])
     if downsample:
         instrument.configure_detector_downsampling(
             'det', resolution=2, source_resolution=4
@@ -69,7 +73,8 @@ def _detector_events(
     source_pulses: SourcePulses, *, group_by_pixel: bool, downsample: bool
 ) -> sc.DataArray:
     factory = DetectorPreprocessorFactory(
-        instrument=_instrument(source_pulses, downsample=downsample),
+        instrument=_instrument(downsample=downsample),
+        source_pulses=SourcePulseTracker(source_pulses),
         group_by_pixel=group_by_pixel,
     )
     preprocessor = factory.make_preprocessor(
@@ -82,7 +87,8 @@ def _detector_events(
 
 def _monitor_events(source_pulses: SourcePulses) -> sc.DataArray:
     factory = ReductionPreprocessorFactory(
-        instrument=_instrument(source_pulses, downsample=False)
+        instrument=_instrument(downsample=False),
+        source_pulses=SourcePulseTracker(source_pulses),
     )
     preprocessor = factory.make_preprocessor(
         StreamId(kind=StreamKind.MONITOR_EVENTS, name='mon')
@@ -166,3 +172,54 @@ def test_default_source_pulses_keep_one_bin_per_tick() -> None:
     assert events.sizes == {'event_time_zero': PULSES * TICKS_PER_PULSE - 1}
     offset = events.bins.concat().value.coords['event_time_offset']
     assert offset.max().value < TICK_NS
+
+
+@pytest.mark.parametrize(
+    ('group_by_pixel', 'downsample'), [(False, False), (True, False), (True, True)]
+)
+def test_detector_events_carry_the_source_pulse_pattern(
+    group_by_pixel: bool, downsample: bool
+) -> None:
+    events = _detector_events(
+        ONE_HZ, group_by_pixel=group_by_pixel, downsample=downsample
+    )
+
+    assert sc.identical(events.coords[SOURCE_PERIOD_COORD], ONE_HZ.period)
+    assert sc.identical(events.coords[SOURCE_PULSE_REFERENCE_COORD], REFERENCE)
+
+
+def test_monitor_events_carry_the_source_pulse_pattern() -> None:
+    events = _monitor_events(ONE_HZ)
+
+    assert sc.identical(events.coords[SOURCE_PERIOD_COORD], ONE_HZ.period)
+    assert sc.identical(events.coords[SOURCE_PULSE_REFERENCE_COORD], REFERENCE)
+
+
+def test_pulse_on_every_tick_has_the_epoch_as_reference() -> None:
+    events = _monitor_events(SourcePulses())
+
+    assert sc.identical(events.coords[SOURCE_PERIOD_COORD], sc.scalar(1 / 14, unit='s'))
+    assert sc.identical(
+        events.coords[SOURCE_PULSE_REFERENCE_COORD], sc.epoch(unit='ns')
+    )
+
+
+def test_preprocessor_follows_a_pattern_change() -> None:
+    tracker = SourcePulseTracker()
+    preprocessor = ReductionPreprocessorFactory(
+        instrument=_instrument(downsample=False), source_pulses=tracker
+    ).make_preprocessor(StreamId(kind=StreamKind.MONITOR_EVENTS, name='mon'))
+    messages = _messages(detector=False)
+    for timestamp, events in messages:
+        preprocessor.add(timestamp, events)
+    assert preprocessor.get().sizes == {'event_time_zero': PULSES * TICKS_PER_PULSE - 1}
+    preprocessor.release_buffers()
+
+    for pulse in range(EVIDENCE_SPACINGS + 1):
+        tracker.add_update(_etz_ns(pulse * TICKS_PER_PULSE) + 11)
+    for timestamp, events in messages:
+        preprocessor.add(timestamp, events)
+    events = preprocessor.get()
+
+    assert sc.identical(events.coords['event_time_zero'], _expected_etz())
+    assert sc.identical(events.coords[SOURCE_PERIOD_COORD], ONE_HZ.period)

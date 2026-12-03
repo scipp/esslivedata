@@ -28,7 +28,10 @@ from ess.livedata.kafka.sink import (
 )
 from ess.livedata.kafka.sink_serializers import Da00Serializer
 from ess.livedata.logging_config import configure_logging
-from ess.livedata.services.fake_source_pulses import FakeSourcePulses
+from ess.livedata.services.fake_source_pulses import (
+    FakeSourcePulses,
+    fake_source_pulses,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -73,7 +76,7 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
         if num_monitors is None:
             num_monitors = len(instrument_registry[instrument].monitors)
         self._num_monitors = max(1, min(10, num_monitors))  # Clamp between 1 and 10
-        source_pulses = instrument_registry[instrument].source_pulses
+        source_pulses = fake_source_pulses()
         self._pulses = (
             None
             if source_pulses.ticks_per_pulse == 1

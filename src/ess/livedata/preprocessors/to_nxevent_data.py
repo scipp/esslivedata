@@ -18,7 +18,7 @@ from sciline.scheduler import NaiveScheduler
 from scippnexus import NXdetector, NXmonitor
 from streaming_data_types import eventdata_ev44
 
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import SourcePulses, SourcePulseTracker
 from ess.livedata.core.preprocessor import Accumulator
 from ess.livedata.core.timestamp import Timestamp
 
@@ -146,18 +146,24 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
     pulses, so ETZ marks source pulses and ``event_time_offset`` spans the full
     source period.
 
+    The pattern is read from ``source_pulses`` on every :meth:`get`, so it may
+    change at runtime. The result carries the pattern as scalar coords (see
+    :attr:`SourcePulses.coords`), which resolve time-of-arrival edges given in
+    source periods and reset cumulative outputs when the pattern changes.
+
     Parameters
     ----------
     source_pulses:
-        Which 14 Hz ticks carry a source pulse. With a pulse on every tick the
-        bins are left as they are.
+        The service's current source pulse pattern. With a pulse on every tick
+        the bins are left as they are.
     """
 
-    def __init__(self, source_pulses: SourcePulses) -> None:
+    def __init__(self, source_pulses: SourcePulseTracker) -> None:
+        self._source_pulses = source_pulses
+        self._pulses: SourcePulses | None = None
         self._workflow = GenericNeXusWorkflow(
             run_types=[SampleRun], monitor_types=[NXmonitor]
         )
-        self._workflow[SourcePulsePattern[SampleRun]] = source_pulses.to_pattern()
         self._component: type | None = None
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []
@@ -232,11 +238,15 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             dims=['event_time_zero'], values=self._timestamps, unit='ns', dtype='int64'
         )
         self.clear()
+        if (pulses := self._source_pulses.current) is not self._pulses:
+            self._pulses = pulses
+            self._workflow[SourcePulsePattern[SampleRun]] = pulses.to_pattern()
         self._workflow[LoadedNeXusData[self._component, SampleRun]] = binned
         # Dask's threaded scheduler adds ~2 ms of latency for a graph this small.
-        return self._workflow.compute(
+        result = self._workflow.compute(
             NeXusData[self._component, SampleRun], scheduler=NaiveScheduler()
         )
+        return result.assign_coords(pulses.coords)
 
     def release_buffers(self) -> None:
         """Signal that the result from the last :meth:`get` is no longer in use."""

@@ -11,7 +11,7 @@ from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
 from ess.livedata.config.instruments.tbl import specs
 from ess.livedata.config.instruments.tbl.specs import GEOMETRY_FILE_Z_POSITIONS
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
 from ess.livedata.preprocessors.downsample_pixel_ids import DownsamplePixelIds
@@ -90,7 +90,8 @@ def test_timepix3_ingest_puts_each_pixel_in_the_cell_covering_it(
 
     downsampling = tbl.get_downsampling('timepix3')
     accumulator = DownsamplePixelIds(
-        GroupByPixel(ToNXevent_data(SourcePulses()), downsampling.grid), downsampling
+        GroupByPixel(ToNXevent_data(SourcePulseTracker()), downsampling.grid),
+        downsampling,
     )
     accumulator.add(Timestamp.from_ns(0), events)
     reduced = (

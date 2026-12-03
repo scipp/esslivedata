@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from streaming_data_types import dataarray_da00, eventdata_ev44
 
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.core.message import StreamKind
 from ess.livedata.kafka.message_adapter import (
     ChainedAdapter,
@@ -179,7 +179,7 @@ def test_accumulator_get_detector(
     ]
 
     # Reuse the same accumulator instance across rounds (steady-state).
-    acc = ToNXevent_data(SourcePulses())
+    acc = ToNXevent_data(SourcePulseTracker())
 
     def run():
         for i, chunk in enumerate(chunks):
@@ -209,7 +209,7 @@ def test_accumulator_get_monitor(benchmark, n_msgs: int, n_events_per_msg: int) 
     ]
 
     # Reuse the same accumulator instance across rounds (steady-state).
-    acc = ToNXevent_data(SourcePulses())
+    acc = ToNXevent_data(SourcePulseTracker())
 
     def run():
         for i, chunk in enumerate(chunks):

@@ -17,6 +17,7 @@ from scippnexus import NXdetector
 # Import types unconditionally for runtime type hint resolution
 # (used by workflow_factory.attach_factory to inspect parameter types)
 from ...config.roi_names import get_roi_mapper, roi_stream_name
+from ...config.source_pulses import SOURCE_PERIOD_COORD, SOURCE_PULSE_REFERENCE_COORD
 from ...config.workflow_spec import Temporality
 from ...preprocessors.accumulators import make_no_copy_accumulator_pair
 from ...preprocessors.downsample_pixel_ids import SOURCE_RESOLUTION
@@ -246,8 +247,18 @@ class DetectorViewFactory:
         # the target grid is unchanged, but counts remapped with a different stride
         # land in different pixels. Stamped only by DownsamplePixelIds, so this is a
         # no-op for detectors ingested at full resolution.
+        #
+        # And when the source pulse pattern changes: a new period changes the TOA
+        # axis, and events rebinned with the old phase are assigned to the wrong
+        # pulses. Stamped by ToNXevent_data.
         cumulative, window = make_no_copy_accumulator_pair(
-            reset_coords=(DETECTOR_TRANSFORM, SAMPLE_POSITION, SOURCE_RESOLUTION)
+            reset_coords=(
+                DETECTOR_TRANSFORM,
+                SAMPLE_POSITION,
+                SOURCE_RESOLUTION,
+                SOURCE_PERIOD_COORD,
+                SOURCE_PULSE_REFERENCE_COORD,
+            )
         )
         return StreamProcessorWorkflow(
             workflow,

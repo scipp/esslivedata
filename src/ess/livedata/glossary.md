@@ -102,11 +102,17 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   stay pending), `fake` (in-process fake backend, no Kafka), `kafka` (real
   backend). Also the abstraction name in `dashboard/transport.py`.
 - **Source pulse pattern** — which ticks of the 14 Hz timing system carry a
-  source pulse: the source rate and the `event_time_zero` of one beam pulse.
-  `SourcePulses` (`config/source_pulses.py`) holds it per deployment, read
-  from the environment, as `Instrument.source_pulses`; essreduce's `SourcePulsePattern` is built from it.
+  source pulse: the source rate and the `event_time_zero` of one beam pulse. `SourcePulses` (`config/source_pulses.py`) holds it;
+  essreduce's `SourcePulsePattern` is built from it. Derived at runtime from the
+  **timing stream** (`Instrument.source_pulse_stream`, the f144 of
+  `TD-M:Ctrl-EVR-1:EvtNiAcqStCnt-I`) by essreduce's
+  `derive_source_pulse_pattern`, which falls back to 14 Hz when unsure. Each
+  service holds its current pattern in a `SourcePulseTracker`, fed by
+  `SourcePulseObserver`;
+  `Instrument.source_pulses_override` (from the environment) replaces it.
   `ToNXevent_data` rebins event data to it, so downstream `event_time_zero`
-  marks source pulses even if the stream marks every tick.
+  marks source pulses even if the stream marks every tick, and stamps it as the
+  `source_period` and `source_pulse_reference` coords.
 - **Run control** — `RunStart`/`RunStop` messages from the ESS filewriter topic
   (`core/message.py`), driving job schedule transitions.
 - **Heartbeat** — periodic (~2 s) status publication from each backend worker:

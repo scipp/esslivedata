@@ -9,20 +9,13 @@ frontend.
 """
 
 import json
-import math
 from abc import ABC
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 import scipp as sc
-from pydantic import (
-    BaseModel,
-    Field,
-    create_model,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def parse_number_list(value: str) -> list[float]:
@@ -187,63 +180,55 @@ class TOARange(RangeModel):
         return (self.get_start(), self.get_stop())
 
 
-class TOAEdges(EdgesModel):
-    """Model for time of arrival edges."""
+class TOAEdgesUnit(StrEnum):
+    """Units of time-of-arrival edges: the source period, or a unit of time."""
 
-    unit: TimeUnit = Field(default=TimeUnit.MS, description="Unit of the edges.")
+    SOURCE_PERIOD = 'source period'
+    NS = 'ns'
+    US = 'us'
+    MICROSECOND = 'μs'
+    MS = 'ms'
+    S = 's'
+
+
+class TOAEdges(EdgesModel):
+    """Model for time of arrival edges.
+
+    The default spans one source period. Only the backend knows the period, which
+    may change at runtime, so edges in :attr:`TOAEdgesUnit.SOURCE_PERIOD` are
+    resolved there, from the period stamped on the event data (see
+    :func:`~ess.livedata.config.source_pulses.resolve_toa_edges`).
+    """
+
+    start: float = Field(default=0.0, description="Start of the edges.")
+    stop: float = Field(default=1.0, description="Stop of the edges.")
+    unit: TOAEdgesUnit = Field(
+        default=TOAEdgesUnit.SOURCE_PERIOD, description="Unit of the edges."
+    )
 
     def get_edges(self) -> sc.Variable:
-        """Get the edges as a scipp variable."""
-        return make_edges(model=self, dim='time_of_arrival', unit=self.unit.value)
+        """Get the edges, dimensionless if in units of the source period."""
+        unit = (
+            'dimensionless'
+            if self.unit == TOAEdgesUnit.SOURCE_PERIOD
+            else self.unit.value
+        )
+        return make_edges(model=self, dim='time_of_arrival', unit=unit)
 
 
-def toa_edges_field(period: sc.Variable) -> Any:
-    """Field of time-of-arrival histogram edges spanning one source pulse period.
-
-    A single pulse period is the natural span for events measured relative to
-    the source pulse. The upper edge is rounded *up* to 2 decimals in ms for a
-    clean default: it must not fall below the true period, or events in the
-    final sliver would be silently dropped.
-
-    Parameters
-    ----------
-    period:
-        Time between consecutive source pulses.
-    """
-    stop = math.ceil(period.to(unit='ms').value * 100) / 100
-    rate = (1 / period).to(unit='Hz').value
+def toa_edges_field() -> Any:
+    """Field of time-of-arrival histogram edges, by default one source period."""
     return Field(
         title="Time of Arrival Edges",
         description=(
             "Time of arrival (TOA) is the time elapsed since the most recent "
             "source pulse. These edges define the histogram bins in TOA mode. "
-            f"The default range spans one pulse period of the source at {rate:.3g} "
-            f"Hz (0 to {stop:g} ms); events outside the range are excluded from "
+            "By default they span one period of the source, in the unit 'source "
+            "period', which follows the rate the source runs at. Select a time "
+            "unit for fixed edges. Events outside the range are excluded from "
             "the histogram."
         ),
-        default=TOAEdges(start=0.0, stop=stop, num_bins=100, unit=TimeUnit.MS),
-    )
-
-
-def with_toa_edges_period[M: BaseModel](
-    params: type[M], period: sc.Variable
-) -> type[M]:
-    """Subclass of ``params`` whose ``toa_edges`` span one source pulse period.
-
-    Parameters
-    ----------
-    params:
-        Params model with a ``toa_edges`` field.
-    period:
-        Time between consecutive source pulses.
-    """
-    if 'toa_edges' not in params.model_fields:
-        raise TypeError(f"{params.__name__} has no 'toa_edges' field.")
-    return create_model(
-        params.__name__,
-        __base__=params,
-        __module__=params.__module__,
-        toa_edges=(TOAEdges, toa_edges_field(period)),
+        default_factory=TOAEdges,
     )
 
 

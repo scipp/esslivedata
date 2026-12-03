@@ -21,6 +21,11 @@ from ess.reduce.unwrap import GenericUnwrapWorkflow
 from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold, WavelengthMonitor
 from scippnexus import NXmonitor
 
+from ..config.source_pulses import (
+    SOURCE_PERIOD_COORD,
+    SOURCE_PULSE_REFERENCE_COORD,
+    resolve_toa_edges,
+)
 from ..config.workflow_spec import Temporality
 from ..preprocessors.accumulation_mode import AccumulationMode, Cumulative, Current
 from .geometry_signal import geometry_signal
@@ -29,8 +34,7 @@ from .monitor_workflow_specs import MonitorHistogramOutputs
 from .monitor_workflow_types import (
     AccumulatedMonitorHistogram,
     HistogramEdges,
-    HistogramRangeHigh,
-    HistogramRangeLow,
+    HistogramRange,
     MonitorCountsInRange,
     MonitorCountsTotal,
     MonitorHistogram,
@@ -78,7 +82,9 @@ def _histogram_monitor(
     data:
         Monitor data (binned events or histogram).
     edges:
-        Bin edges for histogramming.
+        Bin edges for histogramming. Dimensionless time-of-arrival edges are in
+        units of the source period of the data, see
+        :func:`~ess.livedata.config.source_pulses.resolve_toa_edges`.
     event_coord:
         Name of the event coordinate to histogram by (e.g., 'event_time_offset', 'tof').
     geometry:
@@ -87,6 +93,7 @@ def _histogram_monitor(
         Survives the collapse over the pixel dimension, unlike a per-pixel
         ``position`` coord.
     """
+    edges = resolve_toa_edges(edges, data)
     target_dim = edges.dim
 
     if data.is_binned:
@@ -159,15 +166,14 @@ def counts_total(
 
 def counts_in_range(
     hist: AccumulatedMonitorHistogram[AccumulationMode],
-    low: HistogramRangeLow,
-    high: HistogramRangeHigh,
+    histogram_range: HistogramRange,
 ) -> MonitorCountsInRange[AccumulationMode]:
     """Counts within range filter, for the given accumulation mode.
 
     Carries the summed spectral interval as coords, see
     :func:`~ess.livedata.workflows.spectral_range.select_spectral_range`.
     """
-    in_range = select_spectral_range(hist, (low, high))
+    in_range = select_spectral_range(hist, histogram_range)
     return MonitorCountsInRange[AccumulationMode](in_range.sum())
 
 
@@ -263,7 +269,8 @@ def create_monitor_workflow(
         pixellated monitor's move would go undetected. When no geometry is loaded
         (TOA mode without a NeXus file) the coord is absent and the reset is a
         no-op, matching the fact that a move is then undetectable. Pass ``None`` to
-        disable (e.g. reduction-style accumulation across positions).
+        disable (e.g. reduction-style accumulation across positions). The
+        histogram resets on a change of the source pulse pattern regardless.
     """
     from ..preprocessors.accumulators import make_no_copy_accumulator_pair
     from .stream_processor_workflow import StreamProcessorWorkflow
@@ -278,13 +285,7 @@ def create_monitor_workflow(
 
     workflow = build_monitor_workflow(coordinate_mode=coordinate_mode)
     workflow[HistogramEdges] = edges
-
-    if range_filter is not None:
-        workflow[HistogramRangeLow] = range_filter[0].to(unit=edges.unit)
-        workflow[HistogramRangeHigh] = range_filter[1].to(unit=edges.unit)
-    else:
-        workflow[HistogramRangeLow] = edges[edges.dim, 0]
-        workflow[HistogramRangeHigh] = edges[edges.dim, -1]
+    workflow[HistogramRange] = range_filter
 
     # Configure geometry source
     if geometry_filename is not None:
@@ -311,8 +312,16 @@ def create_monitor_workflow(
 
     # Only the histogram is accumulated; the scalar totals are derived from the
     # accumulated histogram per mode during finalize, not accumulated separately.
+    # Histograms of different source pulse patterns cannot be summed either: a new
+    # period changes the TOA axis, a new phase invalidates what was rebinned with
+    # the old one. The coords are stamped by ToNXevent_data, so this is a no-op for
+    # histogram-mode monitors.
     cumulative, window = make_no_copy_accumulator_pair(
-        reset_coords=() if reset_coord is None else (reset_coord,)
+        reset_coords=(
+            *(() if reset_coord is None else (reset_coord,)),
+            SOURCE_PERIOD_COORD,
+            SOURCE_PULSE_REFERENCE_COORD,
+        )
     )
     return StreamProcessorWorkflow(
         workflow,

@@ -14,7 +14,6 @@ import scipp as sc
 from .. import parameter_models
 from ..config.device_contract import MONITOR_DEVICES
 from ..config.instrument import Instrument
-from ..config.source_pulses import SourcePulses
 from ..config.spectral_coords import (
     spectral_edges_template_coords,
     spectral_range_template_coords,
@@ -70,11 +69,7 @@ class _MonitorTOAFields(pydantic.BaseModel):
     so a both-modes model cannot silently inherit TOA as the answer.
     """
 
-    #: Specs registered by :func:`register_monitor_workflow_specs` replace this
-    #: default with one period of the instrument's source pulses.
-    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field(
-        SourcePulses().period
-    )
+    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field()
     toa_range: parameter_models.TOARange = pydantic.Field(
         title="Time of Arrival Range",
         description="Time of arrival range filter.",
@@ -299,9 +294,7 @@ def register_monitor_workflow_specs(
         description=description,
         source_names=source_names,
         aux_sources=aux_sources,
-        params=parameter_models.with_toa_edges_period(
-            params, instrument.source_pulses.period
-        ),
+        params=params,
         outputs=MonitorHistogramOutputs,
         # Every instrument's cumulative monitor total and histogram are NICOS
         # derived devices.

@@ -20,6 +20,7 @@ from ess.reduce.nexus.types import (
 from ess.reduce.unwrap.types import WavelengthDetector
 from scippnexus import NXdetector, NXsample
 
+from ...config.source_pulses import resolve_toa_edges
 from ..geometry_signal import geometry_signal
 from ..spectral_range import select_spectral_range
 from .projectors import GeometricProjector, LogicalProjector, Projector
@@ -203,7 +204,9 @@ def compute_detector_histogram(
     screen_binned_events:
         Events binned by screen coordinates (from geometric or logical projection).
     bins:
-        Bin edges for histogramming.
+        Bin edges for histogramming. Dimensionless time-of-arrival edges are in
+        units of the source period of the events, see
+        :func:`~ess.livedata.config.source_pulses.resolve_toa_edges`.
     event_coord:
         Name of the event coordinate to histogram.
     geometry:
@@ -227,6 +230,7 @@ def compute_detector_histogram(
     else:
         # Convert bins to match the event coordinate unit, rename dimension for
         # histogramming, then restore original dimension name and unit for output.
+        bins = resolve_toa_edges(bins, screen_binned_events)
         output_dim = bins.dim
         event_unit = screen_binned_events.bins.coords[event_coord].unit
         bins_converted = bins.to(unit=event_unit).rename_dims({output_dim: event_coord})
