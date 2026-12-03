@@ -36,7 +36,7 @@ dependencies = [
   "cyclebane>=26.9.0",
   "dask>=2026.3.0",
   "ess-streaming-data-types",
-  "essreduce==26.11.1",  # StreamProcessor on sciline stages: set_context reruns only stages reading updated keys
+  "essreduce==26.12.0",  # SourcePulsePattern: event data rebinned to source pulses at reduced source rate
   "jinja2",
   "numba",  # Compiled wavelength-LUT interpolation, see core/numba_threading.py
   "pydantic>=2",
@@ -66,17 +66,17 @@ test = [
 ]
 beer = []
 bifrost = [
-    "essspectroscopy==26.11.3",
+    "essspectroscopy==26.12.0",
 ]
 dream = [
-    "essdiffraction==26.11.0",
+    "essdiffraction==26.12.0",
 ]
 dummy = []
 estia = [
-    "essreflectometry==26.11.1",
+    "essreflectometry==26.12.0",
 ]
 freia = [
-    "essreflectometry==26.11.1",
+    "essreflectometry==26.12.0",
 ]
 loki = [
     "esssans==26.11.0",
