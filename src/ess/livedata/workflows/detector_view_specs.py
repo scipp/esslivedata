@@ -404,15 +404,30 @@ class DetectorViewOutputsBase(WorkflowOutputsBase):
 
 def _make_area_image_template() -> sc.DataArray:
     """Create an empty template for an area-detector image."""
-    return sc.DataArray(sc.zeros(dims=['dim_0', 'dim_1'], shape=[0, 0], unit='counts'))
+    return sc.DataArray(
+        sc.zeros(dims=['y', 'x'], shape=[0, 0], unit='counts', dtype='float32')
+    )
 
 
-class AreaDetectorViewOutputs(DetectorViewOutputsBase):
+class AreaDetectorViewOutputs(WorkflowOutputsBase):
     """Outputs for area-detector (camera) views.
 
     Camera images have no spectral axis, so unlike the images of other detector
-    views they carry no spectral range coords.
+    views they carry no spectral range coords. Pixel values are intensities rather
+    than neutron events, so there are no total counts either.
     """
+
+    output_views: ClassVar[tuple[OutputView, ...]] = (
+        OutputView(
+            name='image',
+            title='Image',
+            fields=('cumulative', 'current'),
+            description=(
+                'Camera image. With "since run start" shows the accumulated image; '
+                'with "latest update" or a window, shows recent frames.'
+            ),
+        ),
+    )
 
     cumulative: CumulativeOutput = pydantic.Field(
         title='Image',

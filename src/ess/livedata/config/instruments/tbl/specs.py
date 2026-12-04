@@ -45,6 +45,16 @@ detector_names = [
 
 monitor_names = ['beam_monitor_1']
 
+#: Largest distance from the sample, along the beam, that the wavelength lookup
+#: table covers for a detector. The travel of the detectors is not known, so this
+#: is declared generously. The lower bound of the range is the sample position,
+#: where the flight path is shortest: a detector upstream of the sample (negative
+#: readback) at up to this distance has a flight path within the covered span,
+#: while a negative lower bound would leave the shortest flight paths uncovered.
+_DETECTOR_Z_RANGE = AxisRange(
+    lower=sc.scalar(0.0, unit='m'), upper=sc.scalar(5.0, unit='m')
+)
+
 #: Side length the Timepix3 panel is ingested at; see name_image_dims.
 TIMEPIX3_IMAGE_RESOLUTION = 512
 #: Largest grid the Timepix3 panel can read out. The readout is
@@ -59,6 +69,7 @@ instrument = Instrument(
     # Bandwidth choppers feeding the wavelength-LUT cascade, in beam order
     # (source -> sample): bwc_1 sits at 8.54 m from the source, bwc_2 at 8.56 m.
     choppers=['bwc_1', 'bwc_2'],
+    # Each detector's distance along the beam is a NICOS readback.
     # beam_monitor_1 rides filter_changer_3, whose travel is not known. The axis
     # is perpendicular to the beam, 9.1 m from the source, so the monitor's
     # flight path hardly depends on it: +-1 m of travel widens its lookup-table
@@ -66,7 +77,11 @@ instrument = Instrument(
     axis_ranges={
         '/entry/instrument/filter_changer_3/value': AxisRange(
             lower=sc.scalar(-1.0, unit='m'), upper=sc.scalar(1.0, unit='m')
-        )
+        ),
+        **{
+            f'/entry/instrument/{name}/z_distance': _DETECTOR_Z_RANGE
+            for name in detector_names
+        },
     },
     streams=name_streams(filter_authorized_streams(PARSED_STREAMS)),
     source_metadata={
@@ -83,40 +98,26 @@ instrument = Instrument(
 instrument_registry.register(instrument)
 
 #: Positions along the beam relative to the sample, in metres, as the geometry
-#: file states them. Wavelength mode computes flight paths from these, but they
-#: are unverified and mostly look like placeholders (no NICOS device reports
-#: them yet, see #1356). The view descriptions show them to the user; a test
-#: keeps this in sync with the geometry file.
+#: file states them. Wavelength mode computes the monitor's flight path from
+#: these, but they are unverified (see #1356). The monitor description shows them
+#: to the user; a test keeps this in sync with the geometry file.
 GEOMETRY_FILE_Z_POSITIONS = {
     'source': -15.0,
     # Static part of the chain only: the monitor rides the live filter_changer_3
     # axis, which moves it along x and so leaves z unchanged.
     'beam_monitor_1': -5.89,
-    'he3_bank_0': 1.0,
-    'he3_bank_1': 2.0,
-    'multiblade': 1.0,
-    'ngem': -1.0,
 }
-
-
-def _unverified_positions_warning(source_names: list[str]) -> str:
-    positions = ', '.join(
-        f'{instrument.source_metadata[name].title} at '
-        f'{GEOMETRY_FILE_Z_POSITIONS[name]:+.1f} m'
-        for name in source_names
-    )
-    return (
-        '<b>Warning:</b> wavelength mode uses unverified positions from the'
-        f' geometry file: {positions}, source at'
-        f" {GEOMETRY_FILE_Z_POSITIONS['source']:+.1f} m. Positions are along"
-        ' the beam relative to the sample. Treat wavelengths as approximate.'
-    )
-
 
 register_monitor_workflow_specs(
     instrument,
     monitor_names,
-    extra_description=_unverified_positions_warning(monitor_names),
+    extra_description=(
+        '<b>Warning:</b> wavelength mode uses unverified positions from the'
+        ' geometry file: Beam Monitor at'
+        f" {GEOMETRY_FILE_Z_POSITIONS['beam_monitor_1']:+.1f} m, source at"
+        f" {GEOMETRY_FILE_Z_POSITIONS['source']:+.1f} m. Positions are along the"
+        ' beam relative to the sample. Treat wavelengths as approximate.'
+    ),
 )
 
 instrument.configure_detector_downsampling(
@@ -149,10 +150,7 @@ instrument.add_logical_view(
 instrument.add_logical_view(
     name='multiblade_detector_view',
     title='Multiblade Detector',
-    description=(
-        'Counts folded into blade, wire, and strip dimensions<br><br>'
-        + _unverified_positions_warning(['multiblade'])
-    ),
+    description='Counts folded into blade, wire, and strip dimensions',
     source_names=['multiblade'],
     wavelength=True,
     transform=get_multiblade_view,
@@ -173,14 +171,17 @@ instrument.add_logical_view(
     name='he3_detector_view',
     title='He3 Detector',
     description=(
-        'Combined view of both detector banks with tube and pixel axes<br><br>'
-        + _unverified_positions_warning(['he3_bank_0', 'he3_bank_1'])
+        'Counts per tube and pixel, as seen from the sample. Tubes are drawn '
+        'horizontal with tube 0 at the top and pixel 0 on the right. The geometry '
+        'file draws the tubes vertical; this view assumes the file misses a -90° '
+        'rotation about the beam. Not yet confirmed on the instrument.'
     ),
     source_names=['he3_bank_0', 'he3_bank_1'],
     wavelength=True,
     transform=get_he3_detector_view,
-    # The geometry file numbers tube 0 at -x, on the right looking downstream.
-    reverse=('tube',),
+    # Tube 0 is at the top and pixel 0 on the right looking downstream, assuming
+    # the geometry file misses a -90 degree rotation (see get_he3_detector_view).
+    reverse=('tube', 'pixel'),
     roi_support=True,
     spectrum_view=SpectrumViewSpec(
         transform=get_he3_spectrum,
@@ -193,9 +194,7 @@ instrument.add_logical_view(
 instrument.add_logical_view(
     name='ngem_detector_view',
     title='NGEM Detector',
-    description=(
-        '2D detector counts view<br><br>' + _unverified_positions_warning(['ngem'])
-    ),
+    description='2D detector counts view',
     source_names=['ngem'],
     wavelength=True,
     transform=get_ngem_view,
@@ -217,5 +216,4 @@ orca_view_handle = instrument.register_spec(
     # AreaDetectorView renders images only; it neither reads ROI requests nor
     # publishes readbacks, so it must not declare the ROI outputs.
     outputs=AreaDetectorViewOutputs,
-    device_outputs=DETECTOR_VIEW_DEVICES,
 )

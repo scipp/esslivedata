@@ -10,25 +10,6 @@ in specs.py.
 import scipp as sc
 
 
-def fold_image(da: sc.DataArray, source_name: str) -> sc.DataArray:
-    """Fold detector image dimensions for downsampling to 512x512.
-
-    Used with ``reduction_dim=['x_bin', 'y_bin']`` to merge each 8x8 block into
-    one output pixel. This is the only option for an area detector such as
-    ORCA, which streams whole frames: there are no event ids to coarsen, so the
-    full-resolution image must be built and then reduced.
-
-    Event detectors should instead be ingested at reduced resolution, which is
-    far cheaper -- see :func:`name_image_dims`.
-    """
-    # 4096x4096 or 2048x2048 is the actual panel size, but ess.livedata might not be
-    #  able to keep up with that so we downsample to 512x512.
-    da = da.rename_dims({'dim_0': 'x', 'dim_1': 'y'})
-    da = da.fold(dim='x', sizes={'x': 512, 'x_bin': -1})
-    da = da.fold(dim='y', sizes={'y': 512, 'y_bin': -1})
-    return da
-
-
 def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     """Name the detector image dimensions, without reshaping.
 
@@ -36,8 +17,7 @@ def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     ``Instrument.configure_detector_downsampling``, event ids are remapped onto
     the coarser grid in the preprocessor, before pixel grouping. The array
     already has the target shape here, so there is nothing left to fold or
-    reduce -- unlike :func:`fold_image`, which pays for the full-resolution
-    grid on every update whether one event arrived or a million.
+    reduce.
 
     The downsampled grid has dims ``(dim_1, dim_0)``, so the image is ``(y, x)``:
     ``y`` is NeXus y and runs up, ``x`` is NeXus x. NeXus x points left when looking
@@ -89,16 +69,23 @@ def get_multiblade_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
 
 
 def get_he3_detector_view(da: sc.DataArray, source_name: str) -> sc.DataArray:
-    """Name the He3 bank's dims and put its tubes side by side.
+    """Name the He3 bank's dims and stack its tubes on top of each other.
 
-    A bank is 4 vertical tubes of 100 pixels each. The geometry file has dims
-    ``(dim_0, dim_1)`` = ``(tube, pixel)``, with ``pixel`` running up and tube 0 at
-    -x. The image is ``(pixel, tube)``, so pixels run up the screen and tubes across
-    it. NeXus x points left when looking downstream, so tube 0 is the rightmost
-    tube and the view is registered with ``tube`` reversed (``reverse`` in
-    ``specs.py``) to show the bank as seen from the sample.
+    A bank is 4 horizontal tubes of 100 pixels each, with dims ``(tube, pixel)``.
+
+    The geometry file is wrong: it draws the tubes vertical. Its dims are
+    ``(dim_0, dim_1)`` = ``(tube, pixel)``, with ``pixel`` along NeXus y and the
+    tubes side by side along x, and no rotation in the transformation chain. The
+    instrument scientists report the tubes are mounted horizontal, with detector
+    number 1 at the top left as seen from behind the detector. We assume the file
+    misses a -90 degree rotation about the beam, ``(x, y) -> (y, -x)``. Then tube 0
+    is the top tube and ``pixel`` runs along +x, which points left when looking
+    downstream. The view is registered with both ``tube`` and ``pixel`` reversed
+    (``reverse`` in ``specs.py``) to show the bank as seen from the sample, where
+    detector number 1 is at the top right. Neither direction has been confirmed on
+    the instrument.
     """
-    return da.rename_dims(dim_0='tube', dim_1='pixel').transpose(['pixel', 'tube'])
+    return da.rename_dims(dim_0='tube', dim_1='pixel')
 
 
 def get_ngem_view(da: sc.DataArray, source_name: str) -> sc.DataArray:

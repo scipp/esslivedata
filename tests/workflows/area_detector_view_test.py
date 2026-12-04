@@ -85,9 +85,47 @@ class TestAreaDetectorView:
         )
         result2 = workflow.finalize()
 
-        assert sc.allclose(result2['current'].data, frame2.data)
+        assert sc.identical(result2['current'].data, frame2.data.astype('float32'))
         expected_cumulative = frame1.data + frame2.data
-        assert sc.allclose(result2['cumulative'].data, expected_cumulative)
+        assert sc.identical(
+            result2['cumulative'].data, expected_cumulative.astype('float32')
+        )
+
+    @pytest.mark.parametrize('dtype', ['int32', 'int64', 'float32'])
+    def test_publishes_single_precision_images(self, dtype: str):
+        workflow = AreaDetectorView.view_factory()('detector')
+        frame = sc.DataArray(
+            sc.ones(dims=['y', 'x'], shape=[4, 4], unit='counts', dtype=dtype)
+        )
+        workflow.accumulate(
+            {'detector': frame},
+            start_time=Timestamp.from_ns(1000),
+            end_time=Timestamp.from_ns(2000),
+        )
+
+        result = workflow.finalize()
+
+        assert result['cumulative'].dtype == 'float32'
+        assert result['current'].dtype == 'float32'
+
+    def test_current_is_exact_when_cumulative_exceeds_single_precision(self):
+        workflow = AreaDetectorView.view_factory()('detector')
+
+        def frame(value: int) -> sc.DataArray:
+            return sc.DataArray(
+                sc.full(dims=['y', 'x'], shape=[1, 1], value=value, dtype='int64')
+            )
+
+        # 2**24 is the last point up to which float32 holds every integer.
+        for value in (2**24, 1):
+            workflow.accumulate(
+                {'detector': frame(value)},
+                start_time=Timestamp.from_ns(1000),
+                end_time=Timestamp.from_ns(2000),
+            )
+            result = workflow.finalize()
+
+        assert result['current'].values.item() == 1
 
     def test_restarts_on_incompatible_image_structure(self):
         """An upstream reconfiguration (changed coords) restarts accumulation."""
@@ -123,9 +161,10 @@ class TestAreaDetectorView:
 
         # Cumulative reflects only the new accumulation, on the new coords.
         assert sc.identical(result['cumulative'].coords['x'], frame(9.0).coords['x'])
-        assert sc.allclose(result['cumulative'].data, frame(9.0).data)
+        expected = frame(9.0).data.astype('float32')
+        assert sc.identical(result['cumulative'].data, expected)
         # Delta baseline was reset, so current is the full new cumulative.
-        assert sc.allclose(result['current'].data, frame(9.0).data)
+        assert sc.identical(result['current'].data, expected)
 
         # Subsequent matching frames accumulate normally (not stuck).
         workflow.accumulate(
@@ -134,7 +173,7 @@ class TestAreaDetectorView:
             end_time=Timestamp.from_ns(4000),
         )
         result = workflow.finalize()
-        assert sc.allclose(result['cumulative'].data, frame(9.0).data * 2)
+        assert sc.identical(result['cumulative'].data, expected + expected)
 
     def test_clear_resets_state(self):
         logical_view = raw.LogicalView(

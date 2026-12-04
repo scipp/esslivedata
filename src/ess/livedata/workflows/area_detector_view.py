@@ -20,11 +20,31 @@ from ess.livedata.core.timestamp import Timestamp
 from .workflow_factory import Workflow
 
 
+def fold_image(da: sc.DataArray, source_name: str) -> sc.DataArray:
+    """Fold a camera frame for downsampling to 512x512.
+
+    Used with ``reduction_dim=['y_bin', 'x_bin']`` to merge each block of camera
+    pixels into one output pixel. Frame sides must be multiples of 512. This is
+    the only option for an area detector, which streams whole frames: there are
+    no event ids to coarsen, so the full-resolution image must be built and then
+    reduced. Event detectors should instead be ingested at reduced resolution
+    (``Instrument.configure_detector_downsampling``), which is far cheaper.
+
+    Frames are row-major, so the first (slow) dimension is ``y``.
+    """
+    da = da.rename_dims({'dim_0': 'y', 'dim_1': 'x'})
+    da = da.fold(dim='y', sizes={'y': 512, 'y_bin': -1})
+    return da.fold(dim='x', sizes={'x': 512, 'x_bin': -1})
+
+
 class AreaDetectorView(Workflow):
     """
     Workflow for area detector image visualization.
 
     Accumulates image data and provides cumulative and delta (current) outputs.
+    Frames are summed in double precision and published in single precision, which
+    halves the message size and, unlike 32-bit integers, cannot wrap around in a
+    long accumulation.
     Optionally applies a transform via LogicalView (e.g., for downsampling).
 
     Parameters
@@ -59,9 +79,9 @@ class AreaDetectorView(Workflow):
             raise ValueError("AreaDetectorView expects exactly one detector data item.")
 
         image = next(iter(data.values()))
-        transformed = self._logical_view(image)
+        transformed = self._logical_view(image).astype('float64')
         if self._cumulative is None:
-            self._cumulative = transformed.copy()
+            self._cumulative = transformed
         else:
             try:
                 self._cumulative += transformed
@@ -71,7 +91,7 @@ class AreaDetectorView(Workflow):
                 # fused C++ and raises rather than accumulate onto stale data.
                 # Restart the accumulation and the delta baseline so the view
                 # recovers instead of erroring on every subsequent batch.
-                self._cumulative = transformed.copy()
+                self._cumulative = transformed
                 self._previous = None
                 self._current_start_time = None
 
@@ -111,7 +131,10 @@ class AreaDetectorView(Workflow):
         self._current_start_time = None
         self._current_end_time = None
 
-        return {'cumulative': cumulative, 'current': current}
+        return {
+            'cumulative': cumulative.astype('float32'),
+            'current': current.astype('float32'),
+        }
 
     def clear(self) -> None:
         """Clear all accumulated state."""

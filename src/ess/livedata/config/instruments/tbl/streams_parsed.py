@@ -5,7 +5,7 @@
 Do not edit by hand. Regenerate with
 ``python -m ess.livedata.nexus_helpers <geometry.nxs> --generate``.
 
-Source: coda_tbl_999999_00030105.hdf
+Source: coda_tbl_999999_00031922.hdf
 """
 
 from ess.livedata.config import F144Stream
@@ -347,6 +347,12 @@ PARSED_STREAMS: dict[str, F144Stream] = {
         topic='tbl_misc_devices',
         units='V',
     ),
+    '/entry/instrument/he3_bank_0/z_distance': F144Stream(
+        nexus_path='/entry/instrument/he3_bank_0/z_distance',
+        source='measured_he3_bank_0_z',
+        topic='tbl_nicos_devices',
+        units='m',
+    ),
     '/entry/instrument/he3_bank_1/hvps_board102_ch00_current': F144Stream(
         nexus_path='/entry/instrument/he3_bank_1/hvps_board102_ch00_current',
         source='TBL-DtCmn:PwrC-HVM-102:Ch00-IMon',
@@ -394,6 +400,12 @@ PARSED_STREAMS: dict[str, F144Stream] = {
         source='TBL-DtCmn:PwrC-HVM-102:Ch03-VMon',
         topic='tbl_misc_devices',
         units='V',
+    ),
+    '/entry/instrument/he3_bank_1/z_distance': F144Stream(
+        nexus_path='/entry/instrument/he3_bank_1/z_distance',
+        source='measured_he3_bank_1_z',
+        topic='tbl_nicos_devices',
+        units='m',
     ),
     '/entry/instrument/large_slit/bottom/idle_flag': F144Stream(
         nexus_path='/entry/instrument/large_slit/bottom/idle_flag',
@@ -677,6 +689,12 @@ PARSED_STREAMS: dict[str, F144Stream] = {
         topic='tbl_misc_devices',
         units='V',
     ),
+    '/entry/instrument/multiblade/z_distance': F144Stream(
+        nexus_path='/entry/instrument/multiblade/z_distance',
+        source='measured_multiblade_z',
+        topic='tbl_nicos_devices',
+        units='m',
+    ),
     '/entry/instrument/ngem/hvps_board103_ch00_current': F144Stream(
         nexus_path='/entry/instrument/ngem/hvps_board103_ch00_current',
         source='TBL-DtCmn:PwrC-HVM-103:Ch00-IMon',
@@ -701,6 +719,12 @@ PARSED_STREAMS: dict[str, F144Stream] = {
         topic='tbl_misc_devices',
         units='V',
     ),
+    '/entry/instrument/ngem/z_distance': F144Stream(
+        nexus_path='/entry/instrument/ngem/z_distance',
+        source='measured_ngem_z',
+        topic='tbl_nicos_devices',
+        units='m',
+    ),
     '/entry/instrument/orca/image_key': F144Stream(
         nexus_path='/entry/instrument/orca/image_key',
         source='orca_image_type',
@@ -724,6 +748,12 @@ PARSED_STREAMS: dict[str, F144Stream] = {
         source='TBL-DtCmn:Ctrl-EVR-001:DlyGen1Width-RB',
         topic='tbl_misc_devices',
         units='us',
+    ),
+    '/entry/instrument/orca/z_distance': F144Stream(
+        nexus_path='/entry/instrument/orca/z_distance',
+        source='measured_orca_z',
+        topic='tbl_nicos_devices',
+        units='m',
     ),
     '/entry/instrument/pinhole_changer/idle_flag': F144Stream(
         nexus_path='/entry/instrument/pinhole_changer/idle_flag',
@@ -1282,6 +1312,12 @@ PARSED_STREAMS: dict[str, F144Stream] = {
         source='TBL-DtTPX:NDet-ImgInt-001:AO0',
         topic='tbl_misc_devices',
         units='V',
+    ),
+    '/entry/instrument/timepix3/z_distance': F144Stream(
+        nexus_path='/entry/instrument/timepix3/z_distance',
+        source='measured_timepix3_z',
+        topic='tbl_nicos_devices',
+        units='m',
     ),
     '/entry/sample/temperature': F144Stream(
         nexus_path='/entry/sample/temperature',

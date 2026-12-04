@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 import scipp as sc
 import scippnexus as snx
-from ess.reduce.nexus.types import EmptyDetector, Filename, NeXusName, SampleRun
+from ess.reduce.nexus.types import (
+    EmptyDetector,
+    Filename,
+    NeXusName,
+    SampleRun,
+    TransformationOverrides,
+)
 from ess.reduce.nexus.workflow import GenericNeXusWorkflow
 from scipp.testing import assert_identical
 
@@ -76,10 +82,19 @@ def test_multiblade_detector_number_matches_documented_formula(multiblade) -> No
 
 
 def _lab_positions(source_name: str) -> sc.DataArray:
-    """Lab-frame pixel positions of a detector bank, in the geometry file's shape."""
+    """Lab-frame pixel positions of a detector bank, in the geometry file's shape.
+
+    The distance along the beam is streamed and does not affect the orientation.
+    """
     workflow = GenericNeXusWorkflow(run_types=[SampleRun], monitor_types=[])
     workflow[Filename[SampleRun]] = get_nexus_geometry_filename('tbl')
     workflow[NeXusName[snx.NXdetector]] = source_name
+    workflow[TransformationOverrides[snx.NXdetector, SampleRun]] = {
+        f'/entry/instrument/{source_name}/z_distance': sc.DataArray(
+            sc.array(dims=['time'], values=[1.0], unit='m'),
+            coords={'time': sc.datetimes(dims=['time'], values=[0], unit='ns')},
+        )
+    }
     detector = workflow.compute(EmptyDetector[SampleRun])
     position = detector.coords['position']
     return sc.DataArray(
@@ -99,12 +114,28 @@ def _assert_image_upright_as_seen_from_sample(image: sc.DataArray) -> None:
 
 
 @pytest.mark.parametrize('source_name', ['he3_bank_0', 'he3_bank_1'])
+def test_he3_geometry_file_still_draws_tubes_vertical(source_name: str) -> None:
+    # Pins the known error that get_he3_detector_view corrects for. If this fails,
+    # the geometry file was fixed: drop the rotation here and fix the view.
+    pixels = _lab_positions(source_name).rename_dims(dim_0='tube', dim_1='pixel')
+    assert np.all(np.diff(_along(pixels.coords['y'], 'pixel')) > 0)
+    assert np.all(np.diff(_along(pixels.coords['x'], 'tube')) > 0)
+
+
+@pytest.mark.parametrize('source_name', ['he3_bank_0', 'he3_bank_1'])
 def test_he3_image_is_upright_as_seen_from_sample(source_name: str) -> None:
-    image = project_pixels(
-        'tbl', 'he3_detector_view', source_name, _lab_positions(source_name)
-    )
-    assert image.dims == ('pixel', 'tube')
+    # The geometry file misses a -90 degree rotation about the beam, see
+    # get_he3_detector_view.
+    pixels = _lab_positions(source_name)
+    x, y = pixels.coords['x'], pixels.coords['y']
+    pixels.coords['x'], pixels.coords['y'] = y, -x
+    image = project_pixels('tbl', 'he3_detector_view', source_name, pixels)
+    assert image.dims == ('tube', 'pixel')
     _assert_image_upright_as_seen_from_sample(image)
+    # The first detector number is at the top right as seen from the sample, the
+    # top left as seen from behind the detector.
+    first = image.coords['detector_number'].min()
+    assert_identical(image.coords['detector_number']['tube', -1]['pixel', -1], first)
 
 
 def test_ngem_image_is_upright_as_seen_from_sample() -> None:

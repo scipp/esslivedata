@@ -2,6 +2,7 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 """ODIN instrument configuration package."""
 
-from .streams import detector_fakes, stream_mapping
+from .factories import setup_factories
+from .streams import area_detector_fakes, detector_fakes, stream_mapping
 
-__all__ = ['detector_fakes', 'stream_mapping']
+__all__ = ['area_detector_fakes', 'detector_fakes', 'setup_factories', 'stream_mapping']

@@ -941,8 +941,9 @@ def tbl_tables(tbl: Instrument) -> dict[str, sc.DataArray]:
 
 
 class TestTblWavelengthViews:
-    """TBL's logical views take pixel positions from the geometry file in
-    wavelength mode; ``beam_monitor_1`` is a histogram-mode (da00) monitor."""
+    """TBL's detectors take their distance along the beam from a readback, the
+    rest of their geometry from the file; ``beam_monitor_1`` is a histogram-mode
+    (da00) monitor."""
 
     @pytest.mark.parametrize(
         ('view', 'source_name'),
@@ -953,12 +954,15 @@ class TestTblWavelengthViews:
             ('ngem_detector_view', 'ngem'),
         ],
     )
+    # The sample position, the far end of the declared travel, and upstream.
+    @pytest.mark.parametrize('z', [0.0, 5.0, -2.0])
     def test_detector_view_reduces_to_wavelength(
         self,
         tbl: Instrument,
         tbl_tables: dict[str, sc.DataArray],
         view: str,
         source_name: str,
+        z: float,
     ) -> None:
         params_model = _params_model(tbl, view)
         job = _create_job(
@@ -967,7 +971,8 @@ class TestTblWavelengthViews:
             source_name,
             params_model(coordinate_mode=CoordinateModeSettings(mode='wavelength')),
         )
-        assert DETECTOR_STREAM in job.gating_streams
+        position_stream = f'{source_name}/z_distance'
+        assert {DETECTOR_STREAM, position_stream} <= job.gating_streams
 
         data = JobData(
             start_time=Timestamp.from_ns(0),
@@ -980,6 +985,7 @@ class TestTblWavelengthViews:
             aux_data={
                 **tbl.bound_context_defaults(_spec_id(tbl, view), source_name),
                 DETECTOR_STREAM: tbl_tables[DETECTOR_STREAM],
+                position_stream: _nxlog(z, 'm'),
             },
         )
         reply, result = job.process(data, finalize=True)
