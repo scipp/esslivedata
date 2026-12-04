@@ -11,6 +11,8 @@ from ess.livedata.config import (
     name_streams,
 )
 from ess.livedata.config.device_contract import DETECTOR_VIEW_DEVICES
+from ess.livedata.config.workflow_spec import DETECTORS
+from ess.livedata.workflows.detector_view_specs import AreaDetectorViewOutputs
 from ess.livedata.workflows.monitor_workflow_specs import (
     register_monitor_workflow_specs,
 )
@@ -54,6 +56,7 @@ ODIN_CHOPPERS = [
 
 instrument = Instrument(
     name='odin',
+    # The ORCA camera is not listed: it streams frames and has no detector numbers.
     detector_names=['timepix3'],
     # NeXus beam monitor groups; beam_monitor_N streams as cbmN.
     monitors=['beam_monitor_1', 'beam_monitor_2', 'beam_monitor_3'],
@@ -88,5 +91,19 @@ instrument.add_logical_view(
     # No `reverse`, unlike the other logical views: the screen orientation is
     # unsettled, see `name_image_dims`.
     roi_support=True,
+    device_outputs=DETECTOR_VIEW_DEVICES,
+)
+
+orca_view_handle = instrument.register_spec(
+    group=DETECTORS,
+    name='odin_area_detector_orca',
+    version=1,
+    title='ORCA Detector',
+    description=(
+        '512x512 image downsampled from the camera frames. The screen orientation'
+        ' is not confirmed.'
+    ),
+    source_names=['orca'],
+    outputs=AreaDetectorViewOutputs,
     device_outputs=DETECTOR_VIEW_DEVICES,
 )

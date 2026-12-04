@@ -20,6 +20,23 @@ from ess.livedata.core.timestamp import Timestamp
 from .workflow_factory import Workflow
 
 
+def fold_image(da: sc.DataArray, source_name: str) -> sc.DataArray:
+    """Fold a camera frame for downsampling to 512x512.
+
+    Used with ``reduction_dim=['y_bin', 'x_bin']`` to merge each block of camera
+    pixels into one output pixel. Frame sides must be multiples of 512. This is
+    the only option for an area detector, which streams whole frames: there are
+    no event ids to coarsen, so the full-resolution image must be built and then
+    reduced. Event detectors should instead be ingested at reduced resolution
+    (``Instrument.configure_detector_downsampling``), which is far cheaper.
+
+    Frames are row-major, so the first (slow) dimension is ``y``.
+    """
+    da = da.rename_dims({'dim_0': 'y', 'dim_1': 'x'})
+    da = da.fold(dim='y', sizes={'y': 512, 'y_bin': -1})
+    return da.fold(dim='x', sizes={'x': 512, 'x_bin': -1})
+
+
 class AreaDetectorView(Workflow):
     """
     Workflow for area detector image visualization.
