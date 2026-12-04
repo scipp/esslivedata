@@ -69,9 +69,14 @@ From coarse to fine: **grid → cell → layer → plotter → presenter → fig
   name). Persisted verbatim in grid templates and `ConfigStore`.
 - **ResolvedDataSource** — `DataSourceConfig` with `view_name` resolved to the
   backend pydantic field name (`output_name`) selected by the current window
-  mode, ready to key a `DataKey`. Built by `_build_resolved_data_sources` at
-  layer-setup time; runtime-only, never persisted
-  (`dashboard/plot_orchestrator.py`).
+  mode and spectral axis, ready to key a `DataKey`. Built by
+  `_build_resolved_data_sources` at layer-setup time; runtime-only, never
+  persisted (`dashboard/plot_orchestrator.py`).
+- **Spectral Axis** — plot option (`spectral_axis.axis`, `SpectralAxisMixin`)
+  selecting whether every data source of the plot resolves to its
+  time-of-arrival or its wavelength field; sources that do not depend on a
+  spectral axis ignore it. Offered only for views backing both axes; defaults
+  to `toa`. See *spectral axis* in `src/ess/livedata/glossary.md`.
 - **Plotter** — session-shared object producing HoloViews elements from
   subscribed data (`dashboard/plots.py`); subclasses per plot type
   (`LinePlotter`, `ImagePlotter`, `SlicerPlotter`, …). Registered in

@@ -28,6 +28,7 @@ import pydantic
 import structlog
 
 from ess.livedata.config.grid_template import GridSpec
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import (
     DataKey,
     JobNumber,
@@ -42,7 +43,7 @@ from .data_roles import PRIMARY
 from .data_service import DataService
 from .frame_clock import FrameClock
 from .plot_data_service import LayerId, LayerSnapshot, LayerState, PlotDataService
-from .plot_params import WindowModeMixin
+from .plot_params import SpectralAxisMixin, WindowModeMixin
 from .plot_topology import (
     CellGeometry,
     CellId,
@@ -79,8 +80,9 @@ class ResolvedDataSource:
 
     Produced by :func:`_build_resolved_data_sources` from a
     :class:`DataSourceConfig`: ``output_name`` carries the backend pydantic
-    field name selected for the current window mode, ready to key a
-    :class:`DataKey`, and ``temporality`` what that field's messages mean.
+    field name selected for the current window mode and spectral axis, ready
+    to key a :class:`DataKey`, and ``temporality`` what that field's messages
+    mean.
     Runtime-only — never persisted.
     """
 
@@ -101,6 +103,18 @@ def _windowing_for_role(role: str, params: pydantic.BaseModel) -> Windowing:
     return params.windowing() if isinstance(params, WindowModeMixin) else 'per_update'
 
 
+def _spectral_axis(params: pydantic.BaseModel) -> SpectralAxis:
+    """Return the spectral axis wanted by every data role of a plot.
+
+    Unlike the windowing, correlation axes follow the plot's selection too: a
+    plot switched to wavelength shows each of its sources along wavelength, and
+    an axis source that does not depend on a spectral axis ignores it.
+    """
+    if isinstance(params, SpectralAxisMixin):
+        return params.spectral_axis.axis
+    return SpectralAxis.toa
+
+
 def _build_resolved_data_sources(
     config: PlotConfig,
     registry: Mapping[WorkflowId, WorkflowSpec],
@@ -113,13 +127,14 @@ def _build_resolved_data_sources(
     temporality is unknown in that case.
     """
     resolved: dict[str, ResolvedDataSource] = {}
+    spectral_axis = _spectral_axis(config.params)
     for role, ds in config.data_sources.items():
         spec = registry.get(ds.workflow_id)
         if spec is None:
             output_name, temporality = ds.view_name, None
         else:
             output_name = spec.field_for(
-                ds.view_name, _windowing_for_role(role, config.params)
+                ds.view_name, _windowing_for_role(role, config.params), spectral_axis
             )
             # An unknown view resolves to its own name, which need not be a field.
             temporality = (

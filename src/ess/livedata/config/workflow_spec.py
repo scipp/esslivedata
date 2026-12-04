@@ -31,6 +31,7 @@ from typing import Annotated, Any, ClassVar, Literal, TypeVar
 import scipp as sc
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.core.timestamp import Timestamp
 
 T = TypeVar('T')
@@ -115,12 +116,14 @@ class OutputView:
     """A user-facing output bundling one or more backend fields.
 
     Each view represents a single quantity (e.g. "Histogram", "Total") that may
-    be observed over different time windows. ``fields`` names the backend
-    pydantic fields carrying that quantity; which window mode each one serves
-    follows from its declared :class:`Temporality` (see
-    :data:`WINDOWING_FOR_TEMPORALITY`), so a view typically pairs a
-    ``cumulative`` field with a ``window`` one. Resolution needs the outputs
-    model and therefore lives on :class:`WorkflowSpec`, not here.
+    be observed over different time windows and, if it depends on one, along
+    different spectral axes. ``fields`` names the backend pydantic fields
+    carrying that quantity; which window mode each one serves follows from its
+    declared :class:`Temporality` (see :data:`WINDOWING_FOR_TEMPORALITY`), so a
+    view typically pairs a ``cumulative`` field with a ``window`` one. Which
+    spectral axis it serves is its declared :class:`SpectralAxis`, so a view of a
+    spectral quantity holds that pair once per axis. Resolution needs the
+    outputs model and therefore lives on :class:`WorkflowSpec`, not here.
 
     ``params`` names the workflow parameter fields (top-level fields of the
     workflow's params model) that shape this output. It powers the UI's
@@ -165,6 +168,18 @@ class WorkflowOutputsBase(BaseModel):
             if isinstance(meta, Temporality):
                 return meta
         return Temporality.cumulative
+
+    @classmethod
+    def spectral_axis(cls, field_name: str) -> SpectralAxis | None:
+        """Return the declared :class:`SpectralAxis` of an output field.
+
+        None for fields that do not annotate one: they do not depend on a
+        spectral axis.
+        """
+        for meta in cls.model_fields[field_name].metadata:
+            if isinstance(meta, SpectralAxis):
+                return meta
+        return None
 
     @classmethod
     def fields_with(cls, temporality: Temporality) -> tuple[str, ...]:
@@ -557,28 +572,47 @@ class WorkflowSpec(BaseModel):
 
     @field_validator('outputs', mode='after')
     @classmethod
-    def validate_unambiguous_windowing(
+    def validate_view_resolution(
         cls, outputs: type[WorkflowOutputsBase]
     ) -> type[WorkflowOutputsBase]:
-        """Validate that a view's fields back distinct window modes.
+        """Validate that every view resolves each option pair to one field.
 
-        Two fields of one view resolving to the same :data:`Windowing` would
-        make the view ambiguous: selecting that mode could return either. The
-        usual cause is a missing :class:`Temporality` annotation, since
-        unannotated fields default to ``cumulative``.
+        A view resolves a :data:`Windowing` and a :class:`SpectralAxis` to a
+        field (see :meth:`field_for`). Three rules make that unambiguous:
+
+        - Each (windowing, axis) pair has at most one field. The usual cause of
+          a violation is a missing :class:`Temporality` annotation, since
+          unannotated fields default to ``cumulative``.
+        - Either all fields of a view declare a spectral axis or none does.
+        - The fields form a full grid: every window mode the view backs exists
+          on every spectral axis it backs. The two selections then fall back
+          independently and always land on a field.
         """
         for view in _resolve_output_views(outputs):
-            by_windowing: dict[Windowing, list[str]] = defaultdict(list)
-            for field_name in view.fields:
-                windowing = WINDOWING_FOR_TEMPORALITY[outputs.temporality(field_name)]
-                by_windowing[windowing].append(field_name)
-            for windowing, field_names in by_windowing.items():
+            by_option = _fields_by_option(outputs, view)
+            axes = {axis for _, axis in by_option}
+            if None in axes and len(axes) > 1:
+                raise ValueError(
+                    f"Output view '{view.name}' mixes fields with and without a "
+                    f"SpectralAxis annotation: {sorted(view.fields)}."
+                )
+            for (windowing, axis), field_names in by_option.items():
                 if len(field_names) > 1:
+                    on_axis = '' if axis is None else f" on spectral axis '{axis}'"
                     raise ValueError(
                         f"Output view '{view.name}' has multiple fields backing "
-                        f"'{windowing}': {sorted(field_names)}. Annotate their "
-                        f"Temporality so each field backs a distinct window mode."
+                        f"'{windowing}'{on_axis}: {sorted(field_names)}. Annotate "
+                        f"their Temporality and SpectralAxis so each field backs a "
+                        f"distinct pair."
                     )
+            windowings = {windowing for windowing, _ in by_option}
+            if len(by_option) != len(windowings) * len(axes):
+                raise ValueError(
+                    f"Output view '{view.name}' does not back every window mode "
+                    f"{sorted(windowings)} on every spectral axis "
+                    f"{sorted(str(axis) for axis in axes)}: it has "
+                    f"{sorted((w, str(a)) for w, a in by_option)}."
+                )
 
         return outputs
 
@@ -609,56 +643,94 @@ class WorkflowSpec(BaseModel):
                 return view
         return None
 
-    def _windowing_by_field(self, view_name: str) -> dict[Windowing, str]:
-        """Map each window mode the named view backs to the field serving it.
+    def _resolution_table(
+        self, view_name: str
+    ) -> dict[tuple[Windowing, SpectralAxis | None], str]:
+        """Map each (windowing, axis) pair the named view backs to its field.
 
-        Derived from each member field's :class:`Temporality`; empty for an
-        unknown view. Distinctness is enforced at registration by
-        :meth:`validate_unambiguous_windowing`.
+        The axis is None for views that do not depend on a spectral axis. Empty
+        for an unknown view. Uniqueness is enforced at registration by
+        :meth:`validate_view_resolution`.
         """
         view = self.get_output_view(view_name)
         if view is None:
             return {}
         return {
-            WINDOWING_FOR_TEMPORALITY[self.outputs.temporality(field_name)]: field_name
-            for field_name in view.fields
+            option: field_name
+            for option, (field_name,) in _fields_by_option(self.outputs, view).items()
         }
 
     def windowing_options(self, view_name: str) -> frozenset[Windowing]:
         """Return the window modes the named view has a real backing field for."""
-        return frozenset(self._windowing_by_field(view_name))
+        return frozenset(
+            windowing for windowing, _ in self._resolution_table(view_name)
+        )
 
-    def field_for(self, view_name: str, windowing: Windowing) -> str:
-        """Return the backend field a view exposes for the requested windowing.
+    def spectral_axis_options(self, view_name: str) -> frozenset[SpectralAxis]:
+        """Return the spectral axes the named view has a real backing field for.
 
-        Falls back to the view's other field when the requested windowing has
-        no backing field — handles views exposing only one flavor (e.g.
-        cumulative-only quantities). Unknown views resolve to their own name,
-        which is the field name for workflows that declare no ``output_views``.
+        Empty for views that do not depend on a spectral axis.
         """
-        by_windowing = self._windowing_by_field(view_name)
-        if not by_windowing:
-            return view_name
-        if (field_name := by_windowing.get(windowing)) is not None:
-            return field_name
-        return next(iter(by_windowing.values()))
+        return frozenset(
+            axis for _, axis in self._resolution_table(view_name) if axis is not None
+        )
 
-    def get_output_template(self, view_name: str) -> sc.DataArray | None:
+    def field_for(
+        self, view_name: str, windowing: Windowing, spectral_axis: SpectralAxis
+    ) -> str:
+        """Return the backend field a view exposes for the requested options.
+
+        Each option falls back to the view's other value when the view does not
+        back the requested one. This handles views exposing one flavor only
+        (e.g. cumulative-only quantities, or a single spectral axis), and views
+        that do not depend on a spectral axis, which ignore ``spectral_axis``.
+        The fallbacks are independent of each other: the view's fields form a
+        full grid of its windowing and axis options (see
+        :meth:`validate_view_resolution`), so the combined pair has a field.
+        Unknown views resolve to their own name, which is the field name for
+        workflows that declare no ``output_views``.
+        """
+        by_option = self._resolution_table(view_name)
+        if not by_option:
+            return view_name
+        windowings = {w for w, _ in by_option}
+        axes = {a for _, a in by_option}
+        return by_option[
+            (
+                windowing if windowing in windowings else next(iter(windowings)),
+                spectral_axis if spectral_axis in axes else next(iter(axes)),
+            )
+        ]
+
+    def get_output_template(
+        self, view_name: str, spectral_axis: SpectralAxis = SpectralAxis.toa
+    ) -> sc.DataArray | None:
         """Get a template DataArray for the specified output view.
 
         Returns the ``default_factory`` template of the view's canonical
-        backing field (the ``since_start`` one if present, else its other).
-        Templates are empty DataArrays demonstrating the expected structure
-        (dims, coords, units), used by the dashboard for plotter selection
-        before any data has arrived.
+        backing field on the requested spectral axis: the ``since_start`` one if
+        present, else its other. Templates are empty DataArrays demonstrating
+        the expected structure (dims, coords, units), used by the dashboard for
+        plotter selection before any data has arrived.
 
-        Returns None if the view is unknown or its canonical field has no
-        ``default_factory``.
+        Parameters
+        ----------
+        view_name:
+            Name of the output view.
+        spectral_axis:
+            Spectral axis to resolve the view on. Defaults to the default axis
+            of a new plot; ignored by views that do not depend on one.
+
+        Returns
+        -------
+        :
+            None if the view is unknown or its canonical field has no
+            ``default_factory``.
         """
         if self.get_output_view(view_name) is None:
             return None
         field_info = self.outputs.model_fields.get(
-            self.field_for(view_name, 'since_start')
+            self.field_for(view_name, 'since_start', spectral_axis)
         )
         if field_info is None or not field_info.default_factory:
             return None
@@ -856,6 +928,19 @@ def _is_correlatable(outputs: type[WorkflowOutputsBase], field_name: str) -> boo
     if field_info.default_factory().ndim != 0:
         return False
     return outputs.temporality(field_name) in _CORRELATABLE
+
+
+def _fields_by_option(
+    outputs: type[WorkflowOutputsBase], view: OutputView
+) -> dict[tuple[Windowing, SpectralAxis | None], list[str]]:
+    """Group a view's fields by the (windowing, spectral axis) pair they back."""
+    by_option: dict[tuple[Windowing, SpectralAxis | None], list[str]] = defaultdict(
+        list
+    )
+    for field_name in view.fields:
+        windowing = WINDOWING_FOR_TEMPORALITY[outputs.temporality(field_name)]
+        by_option[(windowing, outputs.spectral_axis(field_name))].append(field_name)
+    return dict(by_option)
 
 
 def _resolve_output_views(

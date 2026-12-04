@@ -25,6 +25,7 @@ from .. import parameter_models
 from ..config import models
 from ..config.roi_names import DETECTOR_PIXELS_COORD
 from ..config.spectral_coords import (
+    SpectralAxis,
     spectral_edges_template_coords,
     spectral_range_template_coords,
 )
@@ -264,7 +265,7 @@ class SpectrumViewSpec:
 
 def _make_nd_template(ndim: int) -> sc.DataArray:
     """Create an empty template for an output summed over the spectral axis."""
-    coords = spectral_range_template_coords()
+    coords = spectral_range_template_coords(SpectralAxis.toa)
     if ndim == 0:
         return sc.DataArray(sc.scalar(0, unit='counts'), coords=coords)
     dims = [f'dim_{i}' for i in range(ndim)]
@@ -295,7 +296,10 @@ def _make_roi_scalars_template() -> sc.DataArray:
     """Create an empty template for one scalar per ROI."""
     return sc.DataArray(
         sc.zeros(dims=['roi'], shape=[0], unit='counts'),
-        coords={**_make_roi_coords(), **spectral_range_template_coords()},
+        coords={
+            **_make_roi_coords(),
+            **spectral_range_template_coords(SpectralAxis.toa),
+        },
     )
 
 
@@ -303,7 +307,10 @@ def _make_roi_spectra_template() -> sc.DataArray:
     """Create an empty template for stacked per-ROI spectra."""
     return sc.DataArray(
         sc.zeros(dims=['roi', 'time_of_arrival'], shape=[0, 0], unit='counts'),
-        coords={**_make_roi_coords(), **spectral_edges_template_coords()},
+        coords={
+            **_make_roi_coords(),
+            **spectral_edges_template_coords(SpectralAxis.toa),
+        },
     )
 
 
@@ -582,7 +589,7 @@ def make_detector_view_outputs(
         def make_template() -> sc.DataArray:
             if output_template is not None:
                 return output_template.copy().assign_coords(
-                    spectral_range_template_coords()
+                    spectral_range_template_coords(SpectralAxis.toa)
                 )
             return _make_nd_template(output_ndim)
 

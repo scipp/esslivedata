@@ -8,6 +8,7 @@ import pydantic
 import pytest
 import scipp as sc
 
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import (
     DETECTORS,
     REDUCTION,
@@ -870,16 +871,28 @@ class TestWorkflowSpecFieldFor:
         )
 
     def test_since_start_windowing_resolves_to_cumulative(self) -> None:
-        assert self._spec().field_for('image', windowing='since_start') == 'cumulative'
+        assert (
+            self._spec().field_for(
+                'image', windowing='since_start', spectral_axis=SpectralAxis.toa
+            )
+            == 'cumulative'
+        )
 
     def test_per_update_windowing_resolves_to_current(self) -> None:
-        assert self._spec().field_for('image', windowing='per_update') == 'current'
+        assert (
+            self._spec().field_for(
+                'image', windowing='per_update', spectral_axis=SpectralAxis.toa
+            )
+            == 'current'
+        )
 
     def test_falls_back_to_other_windowing_when_requested_missing(self) -> None:
         """``total_counts`` only declares ``per_update``; asking for
         ``since_start`` falls back to it."""
         assert (
-            self._spec().field_for('total_counts', windowing='since_start')
+            self._spec().field_for(
+                'total_counts', windowing='since_start', spectral_axis=SpectralAxis.toa
+            )
             == 'counts_total'
         )
 
@@ -901,4 +914,9 @@ class TestWorkflowSpecFieldFor:
         )
         # The auto-generated view maps `result` via since_start. Asking for
         # per_update on this view falls back to since_start.
-        assert spec.field_for('result', windowing='per_update') == 'result'
+        assert (
+            spec.field_for(
+                'result', windowing='per_update', spectral_axis=SpectralAxis.toa
+            )
+            == 'result'
+        )

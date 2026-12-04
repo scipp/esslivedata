@@ -2659,6 +2659,174 @@ class TestWindowingSelectedByParams:
         assert setup['output_name'] == expected_field
 
 
+@pytest.fixture
+def spectral_spec(workflow_id):
+    """A spec whose ``histogram`` and ``total`` views back both spectral axes."""
+    from typing import Annotated
+
+    import scipp as sc
+
+    from ess.livedata.config.spectral_coords import SpectralAxis
+    from ess.livedata.config.workflow_spec import (
+        REDUCTION,
+        OutputView,
+        Temporality,
+        WorkflowOutputsBase,
+        WorkflowSpec,
+    )
+
+    def field() -> pydantic.fields.FieldInfo:
+        return pydantic.Field(default_factory=lambda: sc.DataArray(sc.scalar(0.0)))
+
+    toa_window = Annotated[sc.DataArray, Temporality.window, SpectralAxis.toa]
+    toa_cumulative = Annotated[sc.DataArray, Temporality.cumulative, SpectralAxis.toa]
+    wavelength_window = Annotated[
+        sc.DataArray, Temporality.window, SpectralAxis.wavelength
+    ]
+    wavelength_cumulative = Annotated[
+        sc.DataArray, Temporality.cumulative, SpectralAxis.wavelength
+    ]
+
+    class Params(pydantic.BaseModel):
+        threshold: float = 100.0
+
+    class SpectralOutputs(WorkflowOutputsBase):
+        output_views = (
+            OutputView(
+                name='histogram',
+                title='Histogram',
+                fields=(
+                    'cumulative',
+                    'current',
+                    'cumulative_wavelength',
+                    'current_wavelength',
+                ),
+            ),
+            OutputView(
+                name='total', title='Total', fields=('total', 'total_wavelength')
+            ),
+        )
+
+        cumulative: toa_cumulative = field()
+        current: toa_window = field()
+        cumulative_wavelength: wavelength_cumulative = field()
+        current_wavelength: wavelength_window = field()
+        total: toa_window = field()
+        total_wavelength: wavelength_window = field()
+
+    return WorkflowSpec(
+        instrument=workflow_id.instrument,
+        name=workflow_id.name,
+        version=workflow_id.version,
+        title='Test Workflow',
+        description='A test workflow',
+        source_names=['source1'],
+        params=Params,
+        outputs=SpectralOutputs,
+        group=REDUCTION,
+    )
+
+
+def _plot_params_1d(*, axis: str = 'toa', mode: str = 'window') -> PlotParams1d:
+    return PlotParams1d.model_validate(
+        {'spectral_axis': {'axis': axis}, 'time_window': {'mode': mode}}
+    )
+
+
+class TestSpectralAxisSelectedByParams:
+    """Which backing field a view resolves to follows the params' spectral axis."""
+
+    @pytest.fixture
+    def workflow_spec(self, spectral_spec):
+        # Overrides the conftest fixture, which feeds the registry backing
+        # job_orchestrator.
+        return spectral_spec
+
+    @pytest.fixture
+    def grid_id(self, plot_orchestrator, job_orchestrator, workflow_id, workflow_spec):
+        commit_workflow_for_test(job_orchestrator, workflow_id, workflow_spec)
+        return plot_orchestrator.add_grid(title='Test Grid', nrows=1, ncols=1)
+
+    @pytest.mark.parametrize(
+        ('params', 'expected_field'),
+        [
+            (PlotParams1d(), 'current'),
+            (_plot_params_1d(axis='wavelength'), 'current_wavelength'),
+            (
+                _plot_params_1d(axis='wavelength', mode='since_start'),
+                'cumulative_wavelength',
+            ),
+        ],
+        ids=['default_toa', 'wavelength', 'wavelength_since_start'],
+    )
+    def test_primary_subscribes_to_the_field_of_the_selected_axis(
+        self,
+        plot_orchestrator,
+        grid_id,
+        workflow_id,
+        fake_plotting_controller,
+        params,
+        expected_field,
+    ):
+        config = make_plot_config(
+            workflow_id,
+            source_names=['source1'],
+            output_name='histogram',
+            params=params,
+        )
+        add_cell_with_layer(plot_orchestrator, grid_id, DEFAULT_GEOMETRY, config)
+
+        (setup,) = fake_plotting_controller.get_pipeline_setups()
+        assert setup['output_name'] == expected_field
+
+    def test_switching_the_axis_resubscribes(
+        self, plot_orchestrator, grid_id, workflow_id, fake_plotting_controller
+    ):
+        config = make_plot_config(
+            workflow_id, source_names=['source1'], output_name='histogram'
+        )
+        cell_id = add_cell_with_layer(
+            plot_orchestrator, grid_id, DEFAULT_GEOMETRY, config
+        )
+        (layer,) = plot_orchestrator.get_grid(grid_id).cells[cell_id].layers
+
+        plot_orchestrator.update_layer_config(
+            layer.layer_id,
+            make_plot_config(
+                workflow_id,
+                source_names=['source1'],
+                output_name='histogram',
+                params=_plot_params_1d(axis='wavelength'),
+            ),
+        )
+
+        setups = fake_plotting_controller.get_pipeline_setups()
+        assert setups[-1]['output_name'] == 'current_wavelength'
+
+    def test_correlation_axis_follows_the_selected_axis(
+        self, plot_orchestrator, grid_id, workflow_id, fake_plotting_controller
+    ):
+        from ess.livedata.dashboard.data_roles import PRIMARY, X_AXIS
+
+        def source(view_name: str) -> DataSourceConfig:
+            return DataSourceConfig(
+                workflow_id=workflow_id, source_names=['source1'], view_name=view_name
+            )
+
+        config = PlotConfig(
+            data_sources={PRIMARY: source('histogram'), X_AXIS: source('total')},
+            plot_name='test_plot',
+            params=_plot_params_1d(axis='wavelength', mode='since_start'),
+        )
+        add_cell_with_layer(plot_orchestrator, grid_id, DEFAULT_GEOMETRY, config)
+
+        (setup,) = fake_plotting_controller.get_pipeline_setups()
+        assert {key.output_name for key in setup['temporality']} == {
+            'cumulative_wavelength',
+            'total_wavelength',
+        }
+
+
 class TestMoveGrid:
     """Tests for grid reorder functionality."""
 

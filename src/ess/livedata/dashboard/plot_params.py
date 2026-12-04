@@ -12,7 +12,11 @@ import pydantic
 import scipp as sc
 
 from ..config.roi_names import DETECTOR_PIXELS_COORD
-from ..config.spectral_coords import SPECTRAL_RANGE_LOW_COORD, spectral_edge_dim
+from ..config.spectral_coords import (
+    SPECTRAL_RANGE_LOW_COORD,
+    SpectralAxis,
+    spectral_edge_dim,
+)
 from ..config.workflow_spec import Windowing
 
 
@@ -301,7 +305,56 @@ class TimeWindowParams(pydantic.BaseModel):
         return self.mode is TimeWindowMode.window and self.window_duration_seconds > 0
 
 
-class PlotParamsBase(pydantic.BaseModel):
+class SpectralAxisParams(pydantic.BaseModel):
+    """Which spectral axis the plotted output is resolved on."""
+
+    axis: SpectralAxis = pydantic.Field(
+        default=SpectralAxis.toa,
+        description="Time of arrival ('toa') or wavelength.",
+        title="Axis",
+    )
+
+
+class SpectralAxisMixin(pydantic.BaseModel):
+    """Mixin adding a spectral-axis selector to plot parameters.
+
+    The selected axis picks the backing field of every data source of the plot,
+    together with the window mode (see ``WorkflowSpec.field_for``). Sources that
+    do not depend on a spectral axis ignore it.
+    """
+
+    spectral_axis: SpectralAxisParams = pydantic.Field(
+        default_factory=SpectralAxisParams,
+        description=(
+            "Show the output along time of arrival or along wavelength. A "
+            "workflow publishes time-of-arrival outputs in coordinate mode "
+            "'toa' or 'both', and wavelength outputs in 'wavelength' or 'both'."
+        ),
+        title="Spectral Axis",
+    )
+
+    @classmethod
+    def hidden_spectral_axis_fields(
+        cls, options: frozenset[SpectralAxis]
+    ) -> frozenset[str]:
+        """Return this class's fields whose control the view cannot back.
+
+        Parameters
+        ----------
+        options:
+            Spectral axes the view has a real backing field for.
+
+        Returns
+        -------
+        :
+            The selector unless the view offers a choice. A hidden selector keeps
+            its default, which resolves to the view's only axis, or is ignored
+            by a view that does not depend on one.
+        """
+        return frozenset() if len(options) > 1 else frozenset({'spectral_axis'})
+
+
+class PlotParamsBase(SpectralAxisMixin):
     """Base class for plot parameters."""
 
     layout: LayoutParams = pydantic.Field(

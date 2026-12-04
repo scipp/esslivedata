@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 import uuid
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 import pytest
 import scipp as sc
 from pydantic import BaseModel, Field
 
+from ess.livedata.config.spectral_coords import (
+    SpectralAxis,
+    spectral_edges_template_coords,
+)
 from ess.livedata.config.workflow_spec import (
     REDUCTION,
     TIMESERIES,
@@ -994,8 +998,8 @@ class TestOutputViews:
         assert [v.title for v in spec.get_output_views()] == ['A', 'B']
 
 
-class TestUnambiguousWindowing:
-    """Tests for the view-level windowing ambiguity check."""
+class TestViewResolution:
+    """Tests for resolving a view to a field by window mode and spectral axis."""
 
     def _spec(self, outputs: type[WorkflowOutputsBase]) -> WorkflowSpec:
         return WorkflowSpec(
@@ -1039,8 +1043,8 @@ class TestUnambiguousWindowing:
             b: WindowOutput = Field(title='B')
 
         spec = self._spec(Outputs)
-        assert spec.field_for('v', 'since_start') == 'a'
-        assert spec.field_for('v', 'per_update') == 'b'
+        assert spec.field_for('v', 'since_start', SpectralAxis.toa) == 'a'
+        assert spec.field_for('v', 'per_update', SpectralAxis.toa) == 'b'
         assert spec.windowing_options('v') == frozenset({'since_start', 'per_update'})
 
     def test_series_field_backs_per_update_only(self) -> None:
@@ -1052,4 +1056,128 @@ class TestUnambiguousWindowing:
 
         spec = self._spec(Outputs)
         assert spec.windowing_options('v') == frozenset({'per_update'})
-        assert spec.field_for('v', 'since_start') == 'delta'
+        assert spec.field_for('v', 'since_start', SpectralAxis.toa) == 'delta'
+
+    def test_unannotated_view_ignores_spectral_axis(self) -> None:
+        class Outputs(WorkflowOutputsBase):
+            output_views: ClassVar[tuple[OutputView, ...]] = (
+                OutputView(name='v', title='V', fields=('a', 'b')),
+            )
+            a: CumulativeOutput = Field(title='A')
+            b: WindowOutput = Field(title='B')
+
+        spec = self._spec(Outputs)
+        assert spec.spectral_axis_options('v') == frozenset()
+        assert spec.field_for('v', 'since_start', SpectralAxis.wavelength) == 'a'
+
+    def test_resolves_by_window_mode_and_spectral_axis(self) -> None:
+        spec = self._spec(_BothAxesOutputs)
+        assert spec.spectral_axis_options('v') == frozenset(SpectralAxis)
+        assert spec.windowing_options('v') == frozenset({'since_start', 'per_update'})
+        assert spec.field_for('v', 'since_start', SpectralAxis.toa) == 'cumulative'
+        assert spec.field_for('v', 'per_update', SpectralAxis.toa) == 'current'
+        assert (
+            spec.field_for('v', 'since_start', SpectralAxis.wavelength)
+            == 'cumulative_wavelength'
+        )
+        assert (
+            spec.field_for('v', 'per_update', SpectralAxis.wavelength)
+            == 'current_wavelength'
+        )
+
+    def test_window_mode_and_spectral_axis_fall_back_independently(self) -> None:
+        class Outputs(WorkflowOutputsBase):
+            output_views: ClassVar[tuple[OutputView, ...]] = (
+                OutputView(name='v', title='V', fields=('total',)),
+            )
+            total: Annotated[
+                sc.DataArray, Temporality.window, SpectralAxis.wavelength
+            ] = Field(title='Total')
+
+        spec = self._spec(Outputs)
+        assert spec.spectral_axis_options('v') == frozenset({SpectralAxis.wavelength})
+        assert spec.field_for('v', 'since_start', SpectralAxis.toa) == 'total'
+
+    def test_rejects_two_fields_backing_the_same_pair(self) -> None:
+        class Outputs(WorkflowOutputsBase):
+            output_views: ClassVar[tuple[OutputView, ...]] = (
+                OutputView(name='v', title='V', fields=('a', 'b')),
+            )
+            a: Annotated[sc.DataArray, SpectralAxis.toa] = Field(title='A')
+            b: Annotated[sc.DataArray, SpectralAxis.toa] = Field(title='B')
+
+        with pytest.raises(
+            ValueError, match="backing 'since_start' on spectral axis 'toa'"
+        ):
+            self._spec(Outputs)
+
+    def test_rejects_mixing_annotated_and_unannotated_fields(self) -> None:
+        class Outputs(WorkflowOutputsBase):
+            output_views: ClassVar[tuple[OutputView, ...]] = (
+                OutputView(name='v', title='V', fields=('a', 'b')),
+            )
+            a: Annotated[sc.DataArray, SpectralAxis.toa] = Field(title='A')
+            b: WindowOutput = Field(title='B')
+
+        with pytest.raises(ValueError, match='mixes fields with and without'):
+            self._spec(Outputs)
+
+    def test_rejects_window_mode_missing_on_one_axis(self) -> None:
+        class Outputs(WorkflowOutputsBase):
+            output_views: ClassVar[tuple[OutputView, ...]] = (
+                OutputView(name='v', title='V', fields=('a', 'b', 'c')),
+            )
+            a: Annotated[sc.DataArray, SpectralAxis.toa] = Field(title='A')
+            b: Annotated[WindowOutput, SpectralAxis.toa] = Field(title='B')
+            c: Annotated[sc.DataArray, SpectralAxis.wavelength] = Field(title='C')
+
+        with pytest.raises(ValueError, match='does not back every window mode'):
+            self._spec(Outputs)
+
+    @pytest.mark.parametrize(
+        ('axis', 'dim', 'unit'),
+        [
+            (SpectralAxis.toa, 'time_of_arrival', 'ms'),
+            (SpectralAxis.wavelength, 'wavelength', 'angstrom'),
+        ],
+    )
+    def test_output_template_follows_spectral_axis(
+        self, axis: SpectralAxis, dim: str, unit: str
+    ) -> None:
+        template = self._spec(_BothAxesOutputs).get_output_template('v', axis)
+        assert template is not None
+        assert template.dims == (dim,)
+        assert template.coords[dim].unit == unit
+
+
+def _spectrum(axis: SpectralAxis) -> sc.DataArray:
+    coords = spectral_edges_template_coords(axis)
+    (dim,) = coords
+    return sc.DataArray(sc.zeros(dims=[dim], shape=[0], unit='counts'), coords=coords)
+
+
+class _BothAxesOutputs(WorkflowOutputsBase):
+    output_views: ClassVar[tuple[OutputView, ...]] = (
+        OutputView(
+            name='v',
+            title='V',
+            fields=(
+                'cumulative',
+                'current',
+                'cumulative_wavelength',
+                'current_wavelength',
+            ),
+        ),
+    )
+    cumulative: Annotated[sc.DataArray, Temporality.cumulative, SpectralAxis.toa] = (
+        Field(default_factory=lambda: _spectrum(SpectralAxis.toa))
+    )
+    current: Annotated[sc.DataArray, Temporality.window, SpectralAxis.toa] = Field(
+        default_factory=lambda: _spectrum(SpectralAxis.toa)
+    )
+    cumulative_wavelength: Annotated[
+        sc.DataArray, Temporality.cumulative, SpectralAxis.wavelength
+    ] = Field(default_factory=lambda: _spectrum(SpectralAxis.wavelength))
+    current_wavelength: Annotated[
+        sc.DataArray, Temporality.window, SpectralAxis.wavelength
+    ] = Field(default_factory=lambda: _spectrum(SpectralAxis.wavelength))

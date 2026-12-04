@@ -42,7 +42,11 @@ from ess.livedata.dashboard.plot_orchestrator import (
     DataSourceConfig,
     PlotConfig,
 )
-from ess.livedata.dashboard.plot_params import DetectorPixelMixin, SpectralUnitMixin
+from ess.livedata.dashboard.plot_params import (
+    DetectorPixelMixin,
+    SpectralAxisMixin,
+    SpectralUnitMixin,
+)
 from ess.livedata.dashboard.plotter_registry import PlotterSpec
 
 from .configuration_widget import ConfigurationPanel
@@ -144,9 +148,9 @@ def _resolve_output_display_hints(
     view_name:
         Name of the selected output view.
     params_class:
-        Params model of the selected plotter. Which window-mode control and
-        normalization options it carries decides what the view must back for
-        those controls to apply.
+        Params model of the selected plotter. Which window-mode control,
+        spectral-axis selector and normalization options it carries decides
+        what the view must back for those controls to apply.
     roi:
         ROI selected from a per-ROI output, None for the output as is.
 
@@ -161,6 +165,10 @@ def _resolve_output_display_hints(
 
     template = selected_output_template(workflow_spec, view_name, roi)
     hidden = hidden_window_fields(params_class, workflow_spec, view_name)
+    if issubclass(params_class, SpectralAxisMixin):
+        hidden |= params_class.hidden_spectral_axis_fields(
+            workflow_spec.spectral_axis_options(view_name)
+        )
     if issubclass(params_class, DetectorPixelMixin):
         hidden |= params_class.hidden_pixel_fields(template)
     if issubclass(params_class, SpectralUnitMixin):

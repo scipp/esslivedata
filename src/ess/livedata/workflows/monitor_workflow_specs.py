@@ -15,6 +15,7 @@ from .. import parameter_models
 from ..config.device_contract import MONITOR_DEVICES
 from ..config.instrument import Instrument
 from ..config.spectral_coords import (
+    SpectralAxis,
     spectral_edges_template_coords,
     spectral_range_template_coords,
 )
@@ -162,7 +163,8 @@ class MonitorDataParams(_MonitorTOAFields, MonitorDataParamsBase):
 def _make_scalar_template() -> sc.DataArray:
     """Create an empty template for a total summed over the spectral axis."""
     return sc.DataArray(
-        sc.scalar(0, unit='counts'), coords=spectral_range_template_coords()
+        sc.scalar(0, unit='counts'),
+        coords=spectral_range_template_coords(SpectralAxis.toa),
     )
 
 
@@ -209,7 +211,7 @@ class MonitorHistogramOutputs(WorkflowOutputsBase):
     cumulative: CumulativeOutput = pydantic.Field(
         default_factory=lambda: sc.DataArray(
             sc.zeros(dims=['time_of_arrival'], shape=[0], unit='counts'),
-            coords=spectral_edges_template_coords(),
+            coords=spectral_edges_template_coords(SpectralAxis.toa),
         ),
         title='Histogram',
         description=(
@@ -221,7 +223,7 @@ class MonitorHistogramOutputs(WorkflowOutputsBase):
     current: WindowOutput = pydantic.Field(
         default_factory=lambda: sc.DataArray(
             sc.zeros(dims=['time_of_arrival'], shape=[0], unit='counts'),
-            coords=spectral_edges_template_coords(),
+            coords=spectral_edges_template_coords(SpectralAxis.toa),
         ),
         title='Histogram update',
         description=(

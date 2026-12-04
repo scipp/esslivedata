@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from typing import Any
+from typing import Annotated, Any, ClassVar
 
 import panel as pn
 import pydantic
@@ -13,10 +13,12 @@ import pytest
 import scipp as sc
 from panel.util.warnings import PanelUserWarning
 
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import (
     DETECTORS,
     MONITORS,
     REDUCTION,
+    OutputView,
     WindowOutput,
     WorkflowGroup,
     WorkflowId,
@@ -412,6 +414,20 @@ class TestResolveOutputDisplayHints:
         assert 'time_window' not in hidden(PlotParams1d)
         assert 'accumulation' in hidden(PlotParamsTimeseries)
 
+    @pytest.mark.parametrize(
+        ('view_name', 'shown'),
+        [('both_axes', True), ('wavelength_only', False), ('no_spectral_axis', False)],
+    )
+    def test_spectral_axis_selector_needs_two_axes(self, view_name: str, shown: bool):
+        hidden = _resolve_output_display_hints(
+            is_static=False,
+            workflow_spec=_make_workflow_spec("Spectra", SpectralViewsOutputs),
+            params_class=PlotParams1d,
+            view_name=view_name,
+        ).hidden_fields
+
+        assert ('spectral_axis' not in hidden) is shown
+
     @pytest.mark.parametrize('declared', [True, False])
     def test_detector_pixel_option_follows_the_template_coord(self, declared: bool):
         coords = {'roi': sc.array(dims=['roi'], values=[], unit=None)}
@@ -522,6 +538,28 @@ class HistogramOutputs(WorkflowOutputsBase):
     histogram: sc.DataArray = pydantic.Field(
         default_factory=_spectrum, title='Histogram'
     )
+
+
+class SpectralViewsOutputs(WorkflowOutputsBase):
+    """Views backing two spectral axes, one, and none."""
+
+    output_views: ClassVar[tuple[OutputView, ...]] = (
+        OutputView(name='both_axes', title='Both', fields=('toa', 'wavelength')),
+        OutputView(
+            name='wavelength_only', title='Wavelength', fields=('wavelength_only',)
+        ),
+        OutputView(name='no_spectral_axis', title='None', fields=('plain',)),
+    )
+    toa: Annotated[sc.DataArray, SpectralAxis.toa] = pydantic.Field(
+        default_factory=_spectrum
+    )
+    wavelength: Annotated[sc.DataArray, SpectralAxis.wavelength] = pydantic.Field(
+        default_factory=_spectrum
+    )
+    wavelength_only: Annotated[sc.DataArray, SpectralAxis.wavelength] = pydantic.Field(
+        default_factory=_spectrum
+    )
+    plain: sc.DataArray = pydantic.Field(default_factory=_spectrum)
 
 
 class CurrentOnlyOutputs(WorkflowOutputsBase):
