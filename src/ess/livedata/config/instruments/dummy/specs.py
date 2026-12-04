@@ -27,7 +27,8 @@ class TotalCountsOutputs(WorkflowOutputsBase):
     )
 
 
-detector_names = ['panel_0', 'area_panel']
+# The area_panel camera is not listed: it streams frames and has no detector numbers.
+detector_names = ['panel_0']
 
 f144_streams: dict[str, F144Stream] = {
     'motion1': F144Stream(source='motion1', topic='dummy_motion', units='mm'),
@@ -95,7 +96,6 @@ area_panel_view_handle = instrument.register_spec(
     # AreaDetectorView renders images only; it neither reads ROI requests nor
     # publishes readbacks, so it must not declare the ROI outputs.
     outputs=AreaDetectorViewOutputs,
-    device_outputs=DETECTOR_VIEW_DEVICES,
 )
 
 # Register total counts workflow spec

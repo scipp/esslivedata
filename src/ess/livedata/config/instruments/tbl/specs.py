@@ -216,5 +216,4 @@ orca_view_handle = instrument.register_spec(
     # AreaDetectorView renders images only; it neither reads ROI requests nor
     # publishes readbacks, so it must not declare the ROI outputs.
     outputs=AreaDetectorViewOutputs,
-    device_outputs=DETECTOR_VIEW_DEVICES,
 )

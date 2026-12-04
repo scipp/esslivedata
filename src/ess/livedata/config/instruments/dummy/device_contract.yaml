@@ -28,11 +28,3 @@ devices:
   workflow_id: dummy/panel_0_xy/1
   source_name: panel_0
   output_name: cumulative
-- device_name: area_panel_counts_total
-  workflow_id: dummy/area_panel_xy/1
-  source_name: area_panel
-  output_name: counts_total_cumulative
-- device_name: area_panel_image
-  workflow_id: dummy/area_panel_xy/1
-  source_name: area_panel
-  output_name: cumulative

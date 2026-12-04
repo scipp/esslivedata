@@ -52,11 +52,3 @@ devices:
   workflow_id: tbl/ngem_detector_view/1
   source_name: ngem
   output_name: cumulative
-- device_name: orca_counts_total
-  workflow_id: tbl/tbl_area_detector_orca/1
-  source_name: orca
-  output_name: counts_total_cumulative
-- device_name: orca_image
-  workflow_id: tbl/tbl_area_detector_orca/1
-  source_name: orca
-  output_name: cumulative
