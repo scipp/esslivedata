@@ -28,6 +28,7 @@ def setup_factories(instrument: Instrument) -> None:
         TOAOnlyDetectorViewParams,
     )
     from ess.livedata.workflows.stream_processor_workflow import StreamProcessorWorkflow
+    from ess.livedata.workflows.workflow_factory import SplitWorkflow
 
     from . import specs
 
@@ -49,7 +50,7 @@ def setup_factories(instrument: Instrument) -> None:
     @specs.projection_handle.attach_factory()
     def _projection_factory(
         source_name: str, params: TOAOnlyDetectorViewParams
-    ) -> StreamProcessorWorkflow:
+    ) -> StreamProcessorWorkflow | SplitWorkflow:
         # Resolve the geometry file lazily so logical views and service startup
         # do not depend on it being registered yet.
         factory = DetectorViewFactory(

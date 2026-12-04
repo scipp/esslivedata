@@ -14,9 +14,11 @@ and should only be imported by backend services.
 from __future__ import annotations
 
 import abc
+import dataclasses
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 import pydantic
 import scipp as sc
@@ -27,7 +29,9 @@ from ..config.roi_names import DETECTOR_PIXELS_COORD
 from ..config.spectral_coords import (
     SpectralAxis,
     spectral_edges_template_coords,
+    spectral_field_name,
     spectral_range_template_coords,
+    wavelength_template,
 )
 from ..config.workflow_spec import (
     CumulativeOutput,
@@ -36,7 +40,19 @@ from ..config.workflow_spec import (
     WorkflowOutputsBase,
 )
 
-CoordinateMode = Literal['toa', 'wavelength']
+TOACumulativeOutput = Annotated[CumulativeOutput, SpectralAxis.toa]
+"""A cumulative output along the time-of-arrival axis."""
+
+TOAWindowOutput = Annotated[WindowOutput, SpectralAxis.toa]
+"""A window output along the time-of-arrival axis."""
+
+CoordinateMode = Literal['toa', 'wavelength', 'both']
+
+_MODE_AXES: dict[CoordinateMode, tuple[SpectralAxis, ...]] = {
+    'toa': (SpectralAxis.toa,),
+    'wavelength': (SpectralAxis.wavelength,),
+    'both': (SpectralAxis.toa, SpectralAxis.wavelength),
+}
 
 
 class CoordinateModeSettings(pydantic.BaseModel):
@@ -44,15 +60,28 @@ class CoordinateModeSettings(pydantic.BaseModel):
 
     mode: CoordinateMode = pydantic.Field(
         default='toa',
-        description="Coordinate system for event data: 'toa' (time-of-arrival) "
-        "or 'wavelength'.",
+        description="Coordinate system for event data: 'toa' (time-of-arrival), "
+        "'wavelength', or 'both'. With 'both', the time-of-arrival outputs are "
+        "published right away and the wavelength outputs once the wavelength "
+        "lookup table has arrived.",
         json_schema_extra={
             'labels': {
                 'toa': 'Time of arrival (TOA)',
                 'wavelength': 'Wavelength',
+                'both': 'TOA and wavelength',
             }
         },
     )
+
+    @property
+    def spectral_axes(self) -> tuple[SpectralAxis, ...]:
+        """The spectral axes of the selected mode.
+
+        The job histograms along each of them independently. The first axis gates
+        the job; in ``'both'`` mode the wavelength axis waits for its lookup table
+        without holding back the time-of-arrival outputs.
+        """
+        return _MODE_AXES[self.mode]
 
 
 class TOAOnlyCoordinateModeSettings(CoordinateModeSettings):
@@ -75,7 +104,7 @@ class TOAOnlyCoordinateModeSettings(CoordinateModeSettings):
         if v != 'toa':
             raise ValueError(
                 f"Only 'toa' mode is supported for this workflow, got '{v}'. "
-                "Wavelength mode needs a lookup table and detector geometry, "
+                "Wavelength needs a lookup table and detector geometry, "
                 "which this workflow has no way to obtain."
             )
         return v
@@ -84,11 +113,16 @@ class TOAOnlyCoordinateModeSettings(CoordinateModeSettings):
 class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
     """Common interface for detector-view parameter models.
 
-    Subclasses expose the active coordinate mode together with the edges and
-    range filter for that mode, so a single factory
+    Subclasses expose the coordinate mode together with the edges and range
+    filter along each spectral axis they offer, so a single factory
     (:meth:`DetectorViewFactory.make_workflow`) serves every detector-view
     spec regardless of which coordinate modes it offers.
     """
+
+    offers_wavelength: ClassVar[bool]
+    """Whether a coordinate mode with a wavelength axis can be selected. The spec's
+    outputs then include the wavelength fields (see
+    :func:`make_detector_view_outputs`)."""
 
     coordinate_mode: CoordinateModeSettings = pydantic.Field(
         title="Coordinate Mode",
@@ -114,19 +148,22 @@ class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
     )
 
     @abc.abstractmethod
-    def get_active_edges(self) -> sc.Variable:
-        """Return the edges for the active coordinate mode."""
+    def edges(self, axis: SpectralAxis) -> sc.Variable:
+        """Return the histogram edges along ``axis``."""
 
     @abc.abstractmethod
-    def get_active_range(self) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter for the active coordinate mode, if enabled."""
+    def range_filter(
+        self, axis: SpectralAxis
+    ) -> tuple[sc.Variable, sc.Variable] | None:
+        """Return the range filter along ``axis``, if enabled."""
 
 
 class TOAHistogramFields(pydantic.BaseModel):
     """TOA range filter and histogram edges, shared by every detector-view model.
 
-    Fields only — which mode is *active* stays with the concrete params model,
-    so a both-modes model cannot silently inherit TOA as the answer.
+    Fields only — which axes a model offers stays with the concrete params
+    model, so a model offering wavelength cannot silently inherit TOA-only
+    accessors.
     """
 
     toa_range: parameter_models.TOARange = pydantic.Field(
@@ -153,17 +190,19 @@ class TOAHistogramFields(pydantic.BaseModel):
 
 
 class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
-    """Detector-view parameters offering both coordinate modes."""
+    """Detector-view parameters offering time of arrival and wavelength."""
+
+    offers_wavelength: ClassVar[bool] = True
 
     # Wavelength settings
     wavelength_range: parameter_models.WavelengthRangeFilter = pydantic.Field(
         title="Wavelength Range",
-        description="Wavelength range filter for wavelength mode.",
+        description="Wavelength range filter.",
         default=parameter_models.WavelengthRangeFilter(),
     )
     wavelength_edges: parameter_models.WavelengthEdges = pydantic.Field(
         title="Wavelength Edges",
-        description="Wavelength edges for histogramming in wavelength mode.",
+        description="Wavelength edges for histogramming along wavelength.",
         default=parameter_models.WavelengthEdges(
             start=1.0,
             stop=10.0,
@@ -172,29 +211,28 @@ class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
         ),
     )
 
-    def get_active_edges(self) -> sc.Variable:
-        """Return the edges for the currently selected coordinate mode."""
-        match self.coordinate_mode.mode:
-            case 'toa':
-                return self.toa_edges.get_edges()
-            case 'wavelength':
-                return self.wavelength_edges.get_edges()
+    def edges(self, axis: SpectralAxis) -> sc.Variable:
+        """Return the histogram edges along ``axis``."""
+        return {
+            SpectralAxis.toa: self.toa_edges,
+            SpectralAxis.wavelength: self.wavelength_edges,
+        }[axis].get_edges()
 
-    def get_active_range(self) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range for the currently selected coordinate mode, if enabled."""
-        match self.coordinate_mode.mode:
-            case 'toa':
-                return self.toa_range.range if self.toa_range.enabled else None
-            case 'wavelength':
-                return (
-                    self.wavelength_range.range
-                    if self.wavelength_range.enabled
-                    else None
-                )
+    def range_filter(
+        self, axis: SpectralAxis
+    ) -> tuple[sc.Variable, sc.Variable] | None:
+        """Return the range filter along ``axis``, if enabled."""
+        selected = {
+            SpectralAxis.toa: self.toa_range,
+            SpectralAxis.wavelength: self.wavelength_range,
+        }[axis]
+        return selected.range if selected.enabled else None
 
 
 class TOAOnlyDetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
     """Detector-view parameters restricted to time-of-arrival."""
+
+    offers_wavelength: ClassVar[bool] = False
 
     coordinate_mode: TOAOnlyCoordinateModeSettings = pydantic.Field(
         title="Coordinate Mode",
@@ -203,13 +241,16 @@ class TOAOnlyDetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
         default_factory=TOAOnlyCoordinateModeSettings,
     )
 
-    def get_active_edges(self) -> sc.Variable:
-        """Return the TOA edges."""
-        return self.toa_edges.get_edges()
+    def edges(self, axis: SpectralAxis) -> sc.Variable:
+        """Return the histogram edges along ``axis``, which can only be TOA."""
+        return {SpectralAxis.toa: self.toa_edges}[axis].get_edges()
 
-    def get_active_range(self) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the TOA range if enabled."""
-        return self.toa_range.range if self.toa_range.enabled else None
+    def range_filter(
+        self, axis: SpectralAxis
+    ) -> tuple[sc.Variable, sc.Variable] | None:
+        """Return the range filter along ``axis``, which can only be TOA."""
+        selected = {SpectralAxis.toa: self.toa_range}[axis]
+        return selected.range if selected.enabled else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,8 +267,8 @@ class SpectrumViewSpec:
     output_dims:
         Spatial output dimension names, used for the initial empty template of
         the ``spectrum_view`` field. The transform preserves the spectral axis
-        of the input histogram (time-of-arrival or wavelength depending on mode),
-        so it is not listed here.
+        of the input histogram (time-of-arrival, or wavelength for
+        ``spectrum_view_wavelength``), so it is not listed here.
     output_title:
         Human-readable title for the output field.
     extra_description:
@@ -255,8 +296,8 @@ class SpectrumViewSpec:
     def output_description(self) -> str:
         base = (
             'Accumulated histogram reshaped into a per-spatial-group spectrum. '
-            'The last axis is the spectral coordinate of the input histogram '
-            '(time-of-arrival or wavelength, depending on the workflow mode).'
+            'The last axis is the spectral coordinate of the input histogram, '
+            'time-of-arrival or wavelength.'
         )
         if self.extra_description:
             return f'{base}\n\n{self.extra_description}'
@@ -356,19 +397,23 @@ _BASE_DETECTOR_VIEWS: tuple[OutputView, ...] = (
 
 
 class DetectorViewOutputsBase(WorkflowOutputsBase):
-    """Base outputs for detector view workflows (without ROI support)."""
+    """Base outputs for detector view workflows (without ROI support).
+
+    The spectral fields are along time of arrival. :func:`make_detector_view_outputs`
+    adds their wavelength twins for a spec offering wavelength.
+    """
 
     output_views: ClassVar[tuple[OutputView, ...]] = _BASE_DETECTOR_VIEWS
 
     # Field names are kept stable as wire-format identifiers (ResultKey, da00
     # serialisation) and are referenced by ``output_views``.
 
-    cumulative: CumulativeOutput = pydantic.Field(
+    cumulative: TOACumulativeOutput = pydantic.Field(
         title='Image',
         description='Detector image accumulated since the start of the run.',
         default_factory=_make_2d_template,
     )
-    current: WindowOutput = pydantic.Field(
+    current: TOAWindowOutput = pydantic.Field(
         title='Image update',
         description=(
             'Detector image for the latest update interval only. '
@@ -376,14 +421,14 @@ class DetectorViewOutputsBase(WorkflowOutputsBase):
         ),
         default_factory=_make_2d_template,
     )
-    counts_total_cumulative: CumulativeOutput = pydantic.Field(
+    counts_total_cumulative: TOACumulativeOutput = pydantic.Field(
         title='Total',
         description=(
             'Total number of detector events accumulated since the start of the run.'
         ),
         default_factory=_make_0d_template,
     )
-    counts_total: WindowOutput = pydantic.Field(
+    counts_total: TOAWindowOutput = pydantic.Field(
         title='Total (update)',
         description=(
             'Total number of detector events for the latest update interval only. '
@@ -391,7 +436,7 @@ class DetectorViewOutputsBase(WorkflowOutputsBase):
         ),
         default_factory=_make_0d_template,
     )
-    counts_in_toa_range_cumulative: CumulativeOutput = pydantic.Field(
+    counts_in_toa_range_cumulative: TOACumulativeOutput = pydantic.Field(
         title='Total in range',
         description=(
             'Number of detector events within the configured range filter '
@@ -399,7 +444,7 @@ class DetectorViewOutputsBase(WorkflowOutputsBase):
         ),
         default_factory=_make_0d_template,
     )
-    counts_in_toa_range: WindowOutput = pydantic.Field(
+    counts_in_toa_range: TOAWindowOutput = pydantic.Field(
         title='Total in range (update)',
         description=(
             'Number of detector events within the configured range filter '
@@ -489,7 +534,7 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
     )
 
     # Stacked ROI spectra outputs (2D: roi x time_of_arrival)
-    roi_spectra_cumulative: CumulativeOutput = pydantic.Field(
+    roi_spectra_cumulative: TOACumulativeOutput = pydantic.Field(
         title='ROI spectra',
         description=(
             'Histogram for each active ROI region '
@@ -497,7 +542,7 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
         ),
         default_factory=_make_roi_spectra_template,
     )
-    roi_spectra_current: WindowOutput = pydantic.Field(
+    roi_spectra_current: TOAWindowOutput = pydantic.Field(
         title='ROI spectra update',
         description=(
             'Histogram for each active ROI region '
@@ -507,7 +552,7 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
     )
 
     # One scalar per ROI (1D: roi)
-    roi_counts_in_range_cumulative: CumulativeOutput = pydantic.Field(
+    roi_counts_in_range_cumulative: TOACumulativeOutput = pydantic.Field(
         title='Σ ROI',
         description=(
             'Counts summed over each ROI and over the range filter, '
@@ -515,7 +560,7 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
         ),
         default_factory=_make_roi_scalars_template,
     )
-    roi_counts_in_range_current: WindowOutput = pydantic.Field(
+    roi_counts_in_range_current: TOAWindowOutput = pydantic.Field(
         title='Σ ROI (update)',
         description=(
             'Counts summed over each ROI and over the range filter '
@@ -537,6 +582,51 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
     )
 
 
+def with_wavelength_twins[T: WorkflowOutputsBase](outputs: type[T]) -> type[T]:
+    """Return a subclass of ``outputs`` with a wavelength twin of each TOA field.
+
+    The twin of a field annotated :attr:`SpectralAxis.toa` is named by
+    :func:`~ess.livedata.config.spectral_coords.spectral_field_name`. It has the
+    field's temporality, title and description, and the field's template moved to
+    the wavelength axis. Each view lists the twins of its fields after them, so a
+    plot can switch between the axes.
+
+    Parameters
+    ----------
+    outputs:
+        Outputs model whose spectral fields are along time of arrival.
+    """
+    twins = {
+        name: spectral_field_name(name, SpectralAxis.wavelength)
+        for name in outputs.model_fields
+        if outputs.spectral_axis(name) == SpectralAxis.toa
+    }
+    fields = {}
+    for name, twin in twins.items():
+        info = outputs.model_fields[name]
+        fields[twin] = (
+            Annotated[sc.DataArray, outputs.temporality(name), SpectralAxis.wavelength],
+            pydantic.Field(
+                title=f'{info.title} (wavelength)',
+                description=info.description,
+                default_factory=functools.partial(_twin_template, info.default_factory),
+            ),
+        )
+    model = pydantic.create_model(outputs.__name__, __base__=outputs, **fields)
+    model.output_views = tuple(
+        dataclasses.replace(
+            view,
+            fields=(*view.fields, *(twins[f] for f in view.fields if f in twins)),
+        )
+        for view in outputs.output_views
+    )
+    return model
+
+
+def _twin_template(toa_factory: Callable[[], sc.DataArray]) -> sc.DataArray:
+    return wavelength_template(toa_factory())
+
+
 def _make_spectrum_template(output_dims: list[str]) -> sc.DataArray:
     # Append a placeholder spectral dim so the template has the right ndim for
     # plotter selection. The actual dim name is determined at runtime by the transform.
@@ -550,6 +640,7 @@ def make_detector_view_outputs(
     output_template: sc.DataArray | None = None,
     roi_support: bool = True,
     spectrum_view: SpectrumViewSpec | None = None,
+    wavelength: bool = False,
 ) -> type[DetectorViewOutputsBase]:
     """
     Create a DetectorViewOutputs subclass with the appropriate configuration.
@@ -569,6 +660,10 @@ def make_detector_view_outputs(
         Optional spectrum view configuration. When provided, the returned
         class includes an additional ``spectrum_view`` field with a template
         matching ``spectrum_view.output_dims``.
+    wavelength:
+        Whether to include the wavelength twin of each time-of-arrival output
+        (see :func:`with_wavelength_twins`). Pass
+        :attr:`DetectorViewParamsBase.offers_wavelength` of the spec's params.
 
     Returns
     -------
@@ -581,8 +676,6 @@ def make_detector_view_outputs(
 
     if output_ndim is not None and output_template is not None:
         raise ValueError("Pass either output_ndim or output_template, not both.")
-    if output_ndim is None and output_template is None and spectrum_view is None:
-        return base_class
 
     if output_ndim is not None or output_template is not None:
 
@@ -594,12 +687,12 @@ def make_detector_view_outputs(
             return _make_nd_template(output_ndim)
 
         class _WithNdim(base_class):  # type: ignore[valid-type,misc]
-            cumulative: CumulativeOutput = pydantic.Field(
+            cumulative: TOACumulativeOutput = pydantic.Field(
                 title='Image (cumulative)',
                 description=('Detector image accumulated since the start of the run.'),
                 default_factory=make_template,
             )
-            current: WindowOutput = pydantic.Field(
+            current: TOAWindowOutput = pydantic.Field(
                 title='Image (current)',
                 description=(
                     'Detector image for the latest update interval only. '
@@ -637,7 +730,7 @@ def make_detector_view_outputs(
                 ),
             )
 
-            spectrum_view: sc.DataArray = pydantic.Field(
+            spectrum_view: TOACumulativeOutput = pydantic.Field(
                 title=title,
                 description=description,
                 default_factory=make_spectrum_template,
@@ -645,7 +738,7 @@ def make_detector_view_outputs(
 
         base_class = _WithSpectrum
 
-    return base_class
+    return with_wavelength_twins(base_class) if wavelength else base_class
 
 
 def make_detector_view_params(

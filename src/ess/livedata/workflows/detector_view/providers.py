@@ -175,7 +175,7 @@ def sample_geometry(position: Position[NXsample, SampleRun]) -> SampleGeometry:
     Expose the sample position as the geometry-change signal of wavelength views.
 
     Stamped onto the accumulated histogram by :func:`compute_detector_histogram`.
-    Inserted only in wavelength mode; TOA views set :data:`SampleGeometry` to
+    Inserted only along wavelength; TOA views set :data:`SampleGeometry` to
     ``None``.
 
     Reads the position, not the sample's ``NeXusTransformation``, so it depends on

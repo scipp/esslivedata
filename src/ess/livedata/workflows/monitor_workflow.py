@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, NewType
+from typing import NewType
 
 import sciline
 import scipp as sc
@@ -21,6 +21,7 @@ from ess.reduce.unwrap import GenericUnwrapWorkflow
 from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold, WavelengthMonitor
 from scippnexus import NXmonitor
 
+from ..config.spectral_coords import SpectralAxis, spectral_field_name
 from ..config.workflow_spec import Temporality
 from ..preprocessors.accumulation_mode import AccumulationMode, Cumulative, Current
 from .geometry_signal import geometry_signal
@@ -48,7 +49,7 @@ Holds the monitor's resolved ``NeXusTransformation``. Mirrors the detector view'
 ``DetectorGeometry``: a 0-dim transform is the only signal that survives the
 histogram's collapse over the pixel dimension, so it works for both single-point
 and pixellated monitors, where a per-pixel ``position`` coord would be dropped.
-``None`` when no geometry is loaded (TOA mode without a NeXus file): a move is then
+``None`` when no geometry is loaded (TOA without a NeXus file): a move is then
 undetectable and no coord is stamped."""
 
 
@@ -119,7 +120,7 @@ def histogram_raw_monitor(
     edges: HistogramEdges,
     geometry: MonitorGeometry,
 ) -> MonitorHistogram:
-    """Histogram or rebin monitor data by time-of-arrival (TOA mode)."""
+    """Histogram or rebin monitor data by time-of-arrival."""
     return MonitorHistogram(
         _histogram_monitor(data, edges, 'event_time_offset', geometry)
     )
@@ -130,7 +131,7 @@ def histogram_wavelength_monitor(
     edges: HistogramEdges,
     geometry: MonitorGeometry,
 ) -> MonitorHistogram:
-    """Histogram or rebin monitor data by wavelength (wavelength mode)."""
+    """Histogram or rebin monitor data by wavelength."""
     return MonitorHistogram(_histogram_monitor(data, edges, 'wavelength', geometry))
 
 
@@ -172,34 +173,32 @@ def counts_in_range(
 
 
 def build_monitor_workflow(
-    coordinate_mode: Literal['toa', 'wavelength'] = 'toa',
+    spectral_axis: SpectralAxis = SpectralAxis.toa,
 ) -> sciline.Pipeline:
     """
     Build the base sciline workflow for monitor processing.
 
     Uses GenericUnwrapWorkflow as the base, which provides wavelength conversion
-    via lookup table. The coordinate mode determines which histogram provider is used:
-    - 'toa': Uses RawMonitor (event_time_offset coordinate)
-    - 'wavelength': Uses WavelengthMonitor (wavelength coordinate, converted via
+    via lookup table. The spectral axis determines which histogram provider is used:
+    - toa: Uses RawMonitor (event_time_offset coordinate)
+    - wavelength: Uses WavelengthMonitor (wavelength coordinate, converted via
       lookup table)
 
     Parameters
     ----------
-    coordinate_mode:
-        Coordinate system to use: 'toa' (time-of-arrival) or 'wavelength'.
+    spectral_axis:
+        Spectral axis to histogram along.
     """
     # GenericUnwrapWorkflow extends GenericNeXusWorkflow with unwrap providers, so it
-    # can be used for all coordinate modes. The coordinate mode determines which
-    # histogram provider to use.
+    # can be used for both spectral axes. The axis determines which histogram
+    # provider to use.
     workflow = GenericUnwrapWorkflow(run_types=[SampleRun], monitor_types=[NXmonitor])
 
-    # Select histogram provider based on coordinate mode
-    if coordinate_mode == 'toa':
-        workflow.insert(histogram_raw_monitor)
-    elif coordinate_mode == 'wavelength':
-        workflow.insert(histogram_wavelength_monitor)
-    else:
-        raise ValueError(f"Unsupported coordinate mode: {coordinate_mode}")
+    match spectral_axis:
+        case SpectralAxis.toa:
+            workflow.insert(histogram_raw_monitor)
+        case SpectralAxis.wavelength:
+            workflow.insert(histogram_wavelength_monitor)
 
     # Add downstream providers
     workflow.insert(accumulated_monitor_histogram)
@@ -215,10 +214,10 @@ def build_monitor_workflow(
 
 def _create_minimal_empty_monitor() -> sc.DataArray:
     """
-    Create a minimal EmptyMonitor for TOA mode when no geometry file is provided.
+    Create a minimal EmptyMonitor for TOA when no geometry file is provided.
 
     This allows the workflow to run without loading monitor geometry from a file.
-    The minimal structure is sufficient for TOA mode since no position-dependent
+    The minimal structure is sufficient for TOA since no position-dependent
     calculations (like Ltotal) are needed.
     """
     # Minimal empty monitor structure - just needs to be compatible with
@@ -231,12 +230,16 @@ def create_monitor_workflow(
     edges: sc.Variable,
     *,
     range_filter: tuple[sc.Variable, sc.Variable] | None = None,
-    coordinate_mode: Literal['toa', 'wavelength'] = 'toa',
+    spectral_axis: SpectralAxis = SpectralAxis.toa,
     geometry_filename: str | None = None,
     reset_coord: str | None = MONITOR_TRANSFORM,
 ):
     """
     Factory for monitor workflow using StreamProcessor.
+
+    The output names are those of :class:`MonitorHistogramOutputs` along
+    ``spectral_axis`` (see
+    :func:`~ess.livedata.config.spectral_coords.spectral_field_name`).
 
     Parameters
     ----------
@@ -244,39 +247,36 @@ def create_monitor_workflow(
         The monitor name (e.g., 'monitor_1'). Used as dynamic key for stream mapping
         and as the NeXus component name when loading geometry from file.
     edges:
-        Bin edges for histogramming (TOA or wavelength edges depending on mode).
+        Bin edges for histogramming along ``spectral_axis``.
     range_filter:
         Optional (low, high) range for ratemeter counts.
-    coordinate_mode:
-        Coordinate system to use: 'toa' (time-of-arrival) or 'wavelength'.
+    spectral_axis:
+        Spectral axis to histogram along.
     geometry_filename:
-        Path to NeXus file containing monitor geometry. Required for 'wavelength' mode
-        (needed for Ltotal computation). Optional for 'toa' mode.
+        Path to NeXus file containing monitor geometry. Required for wavelength
+        (needed for Ltotal computation). Optional for TOA.
     reset_coord:
         The cumulative histogram resets when this scalar coord changes, so a
         moving monitor restarts accumulation rather than summing across
         configurations. Defaults to :data:`MONITOR_TRANSFORM`, the monitor's
-        resolved placement, stamped whenever a geometry file is loaded (both TOA
-        and wavelength modes). This mirrors the detector view's reset-on-move and,
+        resolved placement, stamped whenever a geometry file is loaded (along
+        either spectral axis). This mirrors the detector view's reset-on-move and,
         being a 0-dim transform, survives the histogram's collapse over the pixel
         dimension -- a per-pixel ``position`` coord would be dropped, so a
         pixellated monitor's move would go undetected. When no geometry is loaded
-        (TOA mode without a NeXus file) the coord is absent and the reset is a
+        (TOA without a NeXus file) the coord is absent and the reset is a
         no-op, matching the fact that a move is then undetectable. Pass ``None`` to
         disable (e.g. reduction-style accumulation across positions).
     """
     from ..preprocessors.accumulators import make_no_copy_accumulator_pair
     from .stream_processor_workflow import StreamProcessorWorkflow
 
-    # Validate wavelength mode requirements
-    if coordinate_mode == 'wavelength':
-        if geometry_filename is None:
-            raise ValueError(
-                "geometry_filename is required for 'wavelength' mode "
-                "(needed for Ltotal)"
-            )
+    if spectral_axis == SpectralAxis.wavelength and geometry_filename is None:
+        raise ValueError(
+            "geometry_filename is required for wavelength (needed for Ltotal)"
+        )
 
-    workflow = build_monitor_workflow(coordinate_mode=coordinate_mode)
+    workflow = build_monitor_workflow(spectral_axis=spectral_axis)
     workflow[HistogramEdges] = edges
 
     if range_filter is not None:
@@ -288,13 +288,13 @@ def create_monitor_workflow(
 
     # Configure geometry source
     if geometry_filename is not None:
-        # Load geometry from NeXus file (required for TOF mode)
+        # Load geometry from NeXus file (required for wavelength)
         workflow[Filename[SampleRun]] = geometry_filename
         workflow[NeXusName[NXmonitor]] = source_name
         # Geometry available: expose the placement so a move resets accumulation.
         workflow.insert(monitor_geometry)
     else:
-        # TOA mode without geometry file: provide minimal EmptyMonitor directly.
+        # TOA without geometry file: provide minimal EmptyMonitor directly.
         # MonitorGeometry stays None (set by build_monitor_workflow): a move is
         # undetectable without geometry, so there is nothing to reset on.
         workflow[EmptyMonitor[SampleRun, NXmonitor]] = _create_minimal_empty_monitor()
@@ -302,11 +302,11 @@ def create_monitor_workflow(
     # The lookup table arrives as context from the LUT workflow. Inserting the
     # provider is the whole of the wiring: the instrument declares which stream
     # carries its key, and the build gates the job on that stream only if the
-    # targets reach the provider. Hence the unconditional insert -- in TOA mode
+    # targets reach the provider. Hence the unconditional insert -- along TOA
     # nothing reaches it, so the job neither waits for the table nor needs one
     # (ADR 0010).
     workflow.insert(monitor_lookup_table)
-    if coordinate_mode == 'wavelength':
+    if spectral_axis == SpectralAxis.wavelength:
         workflow[LookupTableRelativeErrorThreshold] = {source_name: float('inf')}
 
     # Only the histogram is accumulated; the scalar totals are derived from the
@@ -314,24 +314,31 @@ def create_monitor_workflow(
     cumulative, window = make_no_copy_accumulator_pair(
         reset_coords=() if reset_coord is None else (reset_coord,)
     )
+    target_keys = {
+        'cumulative': AccumulatedMonitorHistogram[Cumulative],
+        'current': AccumulatedMonitorHistogram[Current],
+        'counts_total': MonitorCountsTotal[Current],
+        'counts_in_toa_range': MonitorCountsInRange[Current],
+        'counts_total_cumulative': MonitorCountsTotal[Cumulative],
+        'counts_in_toa_range_cumulative': MonitorCountsInRange[Cumulative],
+    }
     return StreamProcessorWorkflow(
         workflow,
         # Inject preprocessor output as NeXusData; GenericNeXusWorkflow
         # providers will assemble monitor data to produce RawMonitor.
-        # For wavelength mode, GenericUnwrapWorkflow providers convert RawMonitor to
+        # For wavelength, GenericUnwrapWorkflow providers convert RawMonitor to
         # WavelengthMonitor.
         dynamic_keys={source_name: NeXusData[NXmonitor, SampleRun]},
         target_keys={
-            'cumulative': AccumulatedMonitorHistogram[Cumulative],
-            'current': AccumulatedMonitorHistogram[Current],
-            'counts_total': MonitorCountsTotal[Current],
-            'counts_in_toa_range': MonitorCountsInRange[Current],
-            'counts_total_cumulative': MonitorCountsTotal[Cumulative],
-            'counts_in_toa_range_cumulative': MonitorCountsInRange[Cumulative],
+            spectral_field_name(name, spectral_axis): key
+            for name, key in target_keys.items()
         },
         accumulators={
             AccumulatedMonitorHistogram[Cumulative]: cumulative,
             AccumulatedMonitorHistogram[Current]: window,
         },
-        window_outputs=MonitorHistogramOutputs.fields_with(Temporality.window),
+        window_outputs=[
+            spectral_field_name(name, spectral_axis)
+            for name in MonitorHistogramOutputs.fields_with(Temporality.window)
+        ],
     )

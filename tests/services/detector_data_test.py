@@ -9,6 +9,7 @@ import scipp as sc
 from structlog.testing import capture_logs
 
 from ess.livedata.config import instrument_registry, workflow_spec
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.job_manager import JobAction, JobCommand
 from ess.livedata.core.message import StreamKind
@@ -26,9 +27,16 @@ def _data_messages(sink) -> list:
 
 
 def _n_outputs(instrument: str, name: str | None = None) -> int:
-    """Number of data messages one update publishes: one per declared output."""
+    """Number of data messages one update publishes in the default TOA mode.
+
+    One per declared output, except those along the wavelength axis.
+    """
     _, spec = _get_workflow_from_registry(instrument, name=name)
-    return len(spec.outputs.model_fields)
+    outputs = spec.outputs
+    return sum(
+        outputs.spectral_axis(field) != SpectralAxis.wavelength
+        for field in outputs.model_fields
+    )
 
 
 def _get_workflow_from_registry(

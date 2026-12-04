@@ -17,6 +17,7 @@ import pytest
 
 from ess.livedata.config.instrument import instrument_registry
 from ess.livedata.config.instruments import available_instruments, get_config
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import JobId, WorkflowConfig, WorkflowId
 from ess.livedata.dashboard.plotter_registry import plotter_registry
 from ess.livedata.dashboard.workflow_configuration_adapter import (
@@ -265,4 +266,29 @@ def test_workflow_output_has_compatible_plotter(
         f"View '{view_name}' of {workflow_id} has no compatible plotter. "
         f"Template: ndim={template.ndim}, dims={template.dims}, "
         f"coords={list(template.coords)}"
+    )
+
+
+@pytest.mark.parametrize(("instrument_name", "workflow_id"), _collect_workflow_specs())
+def test_outputs_carry_wavelength_fields_iff_params_offer_wavelength(
+    instrument_name: str, workflow_id: WorkflowId
+):
+    """The spectral-axis selector of a plot must offer what the job can publish.
+
+    A spec whose params offer wavelength publishes the wavelength twin of each
+    time-of-arrival field; a TOA-only spec declares no wavelength field, so its
+    plots show no axis selector.
+    """
+    spec = instrument_registry[instrument_name].workflow_factory[workflow_id]
+    axes = {spec.outputs.spectral_axis(name) for name in spec.outputs.model_fields}
+    field = spec.params.model_fields.get('coordinate_mode')
+    offers_wavelength = field is not None
+    try:
+        if offers_wavelength:
+            field.annotation(mode='wavelength')
+    except pydantic.ValidationError:
+        offers_wavelength = False
+
+    assert (SpectralAxis.wavelength in axes) == (
+        SpectralAxis.toa in axes and offers_wavelength
     )

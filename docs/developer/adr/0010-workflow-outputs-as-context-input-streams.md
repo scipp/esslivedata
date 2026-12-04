@@ -113,8 +113,10 @@ keyed by stream name alone.
 - Route derivation gathers the offered stream names and then drops them, since they
   appear in no stream lookup table. Harmless, because the context route is added
   unconditionally, and pinned by a test because it reads as a bug otherwise.
-- Specs are unchanged: coordinate mode stays a parameter on one workflow, so output
-  identity and any plot built on it survive a mode switch.
+- Specs are unchanged: coordinate mode stays a parameter on one workflow, so the
+  workflow id, and with it every plot built on the spec, survives a mode switch.
+  Since #1380, TOA and wavelength outputs are distinct fields: a plot selects one by
+  its spectral axis, and mode `both` publishes both from one job.
 
 ### Standing limitations
 

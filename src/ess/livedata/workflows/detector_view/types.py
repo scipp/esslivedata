@@ -23,15 +23,6 @@ if TYPE_CHECKING:
 
 __all__ = ['AccumulationMode', 'Cumulative', 'Current']
 
-# Coordinate mode for detector view workflow
-CoordinateMode = Literal['toa', 'tof', 'wavelength']
-"""Coordinate mode for detector view workflow.
-
-- 'toa': Time-of-arrival (uses GenericNeXusWorkflow, RawDetector)
-- 'tof': Time-of-flight (uses GenericTofWorkflow, TofDetector)
-- 'wavelength': Wavelength (uses GenericTofWorkflow, WavelengthDetector) - future
-"""
-
 
 @dataclass(frozen=True, slots=True)
 class ScreenMetadata:
@@ -232,7 +223,7 @@ wavelength bin at 13 angstrom. The position is a 0-dim vector, so unlike the
 detector it needs no reduction to a transform; a sample rotation does not change
 ``Ltotal``.
 
-``None`` in TOA mode: those views never read the sample position, so they must
+``None`` along TOA: those views never read the sample position, so they must
 neither wait for the sample motors nor reset when they move."""
 
 SAMPLE_POSITION = 'sample_position'

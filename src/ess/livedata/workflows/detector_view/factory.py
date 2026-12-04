@@ -17,6 +17,7 @@ from scippnexus import NXdetector
 # Import types unconditionally for runtime type hint resolution
 # (used by workflow_factory.attach_factory to inspect parameter types)
 from ...config.roi_names import get_roi_mapper, roi_stream_name
+from ...config.spectral_coords import SpectralAxis, spectral_field_name
 from ...config.workflow_spec import Temporality
 from ...preprocessors.accumulators import make_no_copy_accumulator_pair
 from ...preprocessors.downsample_pixel_ids import SOURCE_RESOLUTION
@@ -27,7 +28,7 @@ from ..detector_view_specs import (
 )
 from ..lut_context import detector_lookup_table
 from ..stream_processor_workflow import StreamProcessorWorkflow
-from ..workflow_factory import WorkflowFactory
+from ..workflow_factory import SplitWorkflow, WorkflowFactory
 from .data_source import DetectorDataSource, DetectorNumberSource
 from .providers import spectrum_view
 from .types import (
@@ -101,9 +102,15 @@ class DetectorViewFactory:
         self,
         source_name: str,
         params: DetectorViewParamsBase,
-    ) -> StreamProcessorWorkflow:
+    ) -> StreamProcessorWorkflow | SplitWorkflow:
         """
         Factory method that creates a detector view workflow.
+
+        Creates one workflow per spectral axis of the coordinate mode. In
+        ``'both'`` mode they are returned as a :class:`SplitWorkflow` whose
+        wavelength part waits for the lookup table. The ROI readbacks come from
+        the first (primary) workflow only, so the output names of the two are
+        disjoint.
 
         Parameters
         ----------
@@ -115,47 +122,49 @@ class DetectorViewFactory:
         Returns
         -------
         :
-            StreamProcessorWorkflow wrapping the Sciline-based detector view.
-            Every context input, the ROI request streams included (see
-            :func:`bind_roi_requests`), is injected by the routing layer after
-            creation.
+            StreamProcessorWorkflow wrapping the Sciline-based detector view, or
+            two of them in ``'both'`` mode. Every context input, the ROI request
+            streams included (see :func:`bind_roi_requests`), is injected by the
+            routing layer after creation.
         """
-        mode = params.coordinate_mode.mode
+        axes = params.coordinate_mode.spectral_axes
+        if SpectralAxis.wavelength in axes and isinstance(
+            self._data_source, DetectorNumberSource
+        ):
+            raise ValueError(
+                "Wavelength requires geometry for Ltotal computation; "
+                "use NeXusDetectorSource instead of DetectorNumberSource"
+            )
+        primary, *deferred = (
+            self._make_part(source_name, params, axis, roi_readbacks=axis == axes[0])
+            for axis in axes
+        )
+        return SplitWorkflow(primary, *deferred) if deferred else primary
 
-        # Validate wavelength mode requirements
-        if mode == 'wavelength':
-            if isinstance(self._data_source, DetectorNumberSource):
-                raise ValueError(
-                    f"{mode} mode requires geometry for Ltotal computation; "
-                    "use NeXusDetectorSource instead of DetectorNumberSource"
-                )
-
-        # Get mode-specific event coordinate
-        event_coord = {
-            'toa': 'event_time_offset',
-            'wavelength': 'wavelength',
-        }[mode]
-
-        # Get active edges and range for current mode
-        bins = params.get_active_edges()
-        histogram_slice = params.get_active_range()
-
-        # Create base workflow with appropriate mode
+    def _make_part(
+        self,
+        source_name: str,
+        params: DetectorViewParamsBase,
+        axis: SpectralAxis,
+        *,
+        roi_readbacks: bool,
+    ) -> StreamProcessorWorkflow:
+        """Create the detector view workflow histogramming along ``axis``."""
         workflow = create_base_workflow(
-            bins=bins,
-            event_coord=event_coord,
-            histogram_slice=histogram_slice,
-            coordinate_mode=mode,
+            bins=params.edges(axis),
+            event_coord=_EVENT_COORD[axis],
+            histogram_slice=params.range_filter(axis),
+            spectral_axis=axis,
         )
 
         # The lookup table arrives as context from the LUT workflow. Inserting
         # the provider is the whole of the wiring: the instrument declares which
         # stream carries its key, and the build gates the job on that stream
         # only if the targets reach the provider. Hence the unconditional insert
-        # -- in TOA mode nothing reaches it, so the job neither waits for the
+        # -- along TOA nothing reaches it, so the workflow neither waits for the
         # table nor needs one (ADR 0010).
         workflow.insert(detector_lookup_table)
-        if mode == 'wavelength':
+        if axis == SpectralAxis.wavelength:
             workflow[LookupTableRelativeErrorThreshold] = {source_name: float('inf')}
 
         # Configure detector data source (EmptyDetector)
@@ -195,7 +204,7 @@ class DetectorViewFactory:
                 )
                 roi_support = config.roi_support
 
-        # Build target keys - conditionally include ROI outputs
+        # Target keys of the outputs along the spectral axis, by their TOA name
         target_keys: dict[str, type] = {
             'cumulative': DetectorImage[Cumulative],
             'current': DetectorImage[Current],
@@ -230,10 +239,19 @@ class DetectorViewFactory:
                     'roi_spectra_current': ROISpectra[Current],
                     'roi_counts_in_range_cumulative': ROICountsInRange[Cumulative],
                     'roi_counts_in_range_current': ROICountsInRange[Current],
-                    'roi_rectangle': ROIRectangleReadback,
-                    'roi_polygon': ROIPolygonReadback,
                 }
             )
+        outputs = DetectorViewOutputs if roi_support else DetectorViewOutputsBase
+        window_outputs = [
+            spectral_field_name(name, axis)
+            for name in outputs.fields_with(Temporality.window)
+        ]
+        target_keys = {
+            spectral_field_name(name, axis): key for name, key in target_keys.items()
+        }
+        if roi_support and roi_readbacks:
+            target_keys['roi_rectangle'] = ROIRectangleReadback
+            target_keys['roi_polygon'] = ROIPolygonReadback
 
         # Reset the cumulative histogram when the detector moves: summing across a
         # move mixes incompatible geometries (geometric views shift screen bins;
@@ -253,14 +271,19 @@ class DetectorViewFactory:
             workflow,
             dynamic_keys={source_name: NeXusData[NXdetector, SampleRun]},
             target_keys=target_keys,
-            window_outputs=(
-                DetectorViewOutputs if roi_support else DetectorViewOutputsBase
-            ).fields_with(Temporality.window),
+            window_outputs=window_outputs,
             accumulators={
                 AccumulatedHistogram[Cumulative]: cumulative,
                 AccumulatedHistogram[Current]: window,
             },
         )
+
+
+_EVENT_COORD = {
+    SpectralAxis.toa: 'event_time_offset',
+    SpectralAxis.wavelength: 'wavelength',
+}
+"""Event coord histogrammed along each spectral axis."""
 
 
 _ROI_REQUEST_KEYS = {

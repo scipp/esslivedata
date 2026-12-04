@@ -11,7 +11,10 @@ if TYPE_CHECKING:
     from ess.livedata.workflows.detector_view import (
         LogicalViewConfig as ScilineLogicalViewConfig,
     )
-    from ess.livedata.workflows.detector_view_specs import SpectrumViewSpec
+    from ess.livedata.workflows.detector_view_specs import (
+        DetectorViewParamsBase,
+        SpectrumViewSpec,
+    )
 
 import pydantic
 import scipp as sc
@@ -660,7 +663,7 @@ class Instrument:
         output_ndim: int | None = None,
         output_template: sc.DataArray | None = None,
         spectrum_view: SpectrumViewSpec | None = None,
-        params: type[pydantic.BaseModel] | None = None,
+        params: type[DetectorViewParamsBase] | None = None,
         device_outputs: dict[str, str] | None = None,
     ) -> SpecHandle:
         """
@@ -709,7 +712,8 @@ class Instrument:
         params:
             Params model, when the factory needs fields beyond the standard
             detector-view ones. Defaults to the model derived from
-            ``spectrum_view``.
+            ``spectrum_view``. The outputs include the wavelength fields if it
+            offers wavelength.
         device_outputs:
             Outputs of this view exposed to NICOS as derived devices. Pass
             :data:`~ess.livedata.config.device_contract.DETECTOR_VIEW_DEVICES`
@@ -728,6 +732,8 @@ class Instrument:
             make_detector_view_params,
         )
 
+        if params is None:
+            params = make_detector_view_params(spectrum_view=spectrum_view)
         return self.register_spec(
             group=group,
             service=service,
@@ -736,16 +742,13 @@ class Instrument:
             title=title,
             description=description,
             source_names=list(source_names),
-            params=(
-                make_detector_view_params(spectrum_view=spectrum_view)
-                if params is None
-                else params
-            ),
+            params=params,
             outputs=make_detector_view_outputs(
                 output_ndim,
                 output_template=output_template,
                 roi_support=roi_support,
                 spectrum_view=spectrum_view,
+                wavelength=params.offers_wavelength,
             ),
             device_outputs=device_outputs,
         )

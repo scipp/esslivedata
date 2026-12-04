@@ -141,7 +141,15 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   without the annotation do not depend on it. A view resolves to a field by
   `Windowing` and spectral axis together, and its fields cover every pair of
   the two (`WorkflowSpec.field_for`, `WorkflowSpec.spectral_axis_options`).
-  The dashboard selects the axis per plot.
+  The dashboard selects the axis per plot. A time-of-arrival field keeps its
+  name; its wavelength twin is named by `spectral_field_name`, e.g.
+  `cumulative_wavelength` or `counts_in_wavelength_range`.
+- **Coordinate mode** — the parameter selecting the spectral axes a monitor or
+  detector-view job histograms along: `toa`, `wavelength` or `both`
+  (`CoordinateModeSettings` in `workflows/detector_view_specs.py`). With `both`
+  the wavelength graph runs as the deferred job part, so the time-of-arrival
+  outputs do not wait for the lookup table. A spec whose params offer only
+  `toa` declares no wavelength fields.
 - **Spectral range coords** — scalar coords `spectral_range_low` and
   `spectral_range_high` on outputs summed over the spectral axis (images,
   totals, Σ ROI): the interval that was summed. It spans whole bins, those

@@ -72,6 +72,9 @@ covered by several views (a projection, a strip view, ...) that all produce
 ``counts_total_cumulative``; each instrument designates the one whose total is
 the bank's device. Designating a second one for the same source raises
 :class:`DeviceContractError` at construction.
+
+These outputs are along time of arrival. A job in wavelength-only mode does not
+publish them, so its devices receive no data rather than wavelength values.
 """
 
 MONITOR_DEVICES = {

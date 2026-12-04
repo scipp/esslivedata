@@ -4,8 +4,12 @@ import pydantic
 import pytest
 
 from ess.livedata.config.instrument import Instrument
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import AuxSources
 from ess.livedata.workflows.monitor_workflow_specs import (
+    MonitorDataParams,
+    MonitorHistogramOutputs,
+    MonitorHistogramWavelengthOutputs,
     TOAOnlyMonitorDataParams,
     register_monitor_workflow_specs,
 )
@@ -37,11 +41,39 @@ class TestRegisterMonitorWorkflowSpecs:
         spec = instrument.workflow_factory[handle.workflow_id]
         assert spec.aux_sources is aux
 
+    @pytest.mark.parametrize(
+        ('params', 'outputs'),
+        [
+            (MonitorDataParams, MonitorHistogramWavelengthOutputs),
+            (TOAOnlyMonitorDataParams, MonitorHistogramOutputs),
+        ],
+    )
+    def test_outputs_include_wavelength_if_params_offer_it(self, params, outputs):
+        instrument = Instrument(name="test")
+        handle = register_monitor_workflow_specs(
+            instrument, ['monitor_1'], params=params
+        )
+        spec = instrument.workflow_factory[handle.workflow_id]
+        assert spec.outputs is outputs
+
+    def test_views_offer_both_axes_if_params_offer_wavelength(self):
+        instrument = Instrument(name="test")
+        handle = register_monitor_workflow_specs(instrument, ['monitor_1'])
+        spec = instrument.workflow_factory[handle.workflow_id]
+
+        for view in ('histogram', 'total_counts', 'total_in_range'):
+            assert spec.spectral_axis_options(view) == set(SpectralAxis)
+        assert (
+            spec.field_for('total_in_range', 'since_start', SpectralAxis.wavelength)
+            == 'counts_in_wavelength_range_cumulative'
+        )
+
 
 class TestMonitorCoordinateModeRestriction:
-    def test_toa_only_params_reject_wavelength(self):
+    @pytest.mark.parametrize('mode', ['wavelength', 'both'])
+    def test_toa_only_params_reject_wavelength(self, mode: str):
         with pytest.raises(pydantic.ValidationError):
-            TOAOnlyMonitorDataParams(coordinate_mode={'mode': 'wavelength'})
+            TOAOnlyMonitorDataParams(coordinate_mode={'mode': mode})
 
     def test_toa_only_params_carry_no_wavelength_fields(self):
         assert 'wavelength_edges' not in TOAOnlyMonitorDataParams.model_fields

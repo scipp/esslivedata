@@ -28,6 +28,7 @@ from ess.reduce.live.raw import (
 from ess.reduce.nexus.types import SampleRun
 from ess.reduce.unwrap import GenericUnwrapWorkflow
 
+from ...config.spectral_coords import SpectralAxis
 from .projectors import (
     make_geometric_projector,
     make_logical_projector,
@@ -55,7 +56,6 @@ from .roi import (
     roi_spectra,
 )
 from .types import (
-    CoordinateMode,
     EventCoordName,
     FlipX,
     HistogramBins,
@@ -73,7 +73,7 @@ def create_base_workflow(
     bins: sc.Variable,
     event_coord: str = 'event_time_offset',
     histogram_slice: tuple[sc.Variable, sc.Variable] | None = None,
-    coordinate_mode: CoordinateMode = 'toa',
+    spectral_axis: SpectralAxis = SpectralAxis.toa,
 ) -> sciline.Pipeline:
     """
     Create the base detector view workflow.
@@ -90,11 +90,11 @@ def create_base_workflow(
         Name of the event coordinate to histogram.
     histogram_slice:
         Optional (low, high) range for output image slicing.
-    coordinate_mode:
-        Coordinate system for event data:
-        - 'toa': Time-of-arrival (uses GenericNeXusWorkflow, RawDetector)
-        - 'wavelength': Wavelength (uses GenericUnwrapWorkflow, WavelengthDetector)
-        For 'wavelength', caller must configure lookup table provider.
+    spectral_axis:
+        Spectral axis to histogram along:
+        - toa: uses RawDetector
+        - wavelength: uses WavelengthDetector; the caller must configure the
+          lookup table provider.
 
     Returns
     -------
@@ -102,21 +102,19 @@ def create_base_workflow(
         Sciline pipeline with detector view providers.
     """
     # GenericUnwrapWorkflow extends GenericNeXusWorkflow with unwrap providers, so it
-    # can be used for all coordinate modes. The coordinate mode determines which
-    # projection provider to use.
+    # can be used for both spectral axes.
     workflow = GenericUnwrapWorkflow(run_types=[SampleRun], monitor_types=[])
 
-    # The coordinate mode selects the projection provider, and whether the sample
+    # The spectral axis selects the projection provider, and whether the sample
     # position is a move-detection signal (see SampleGeometry): wavelength views
     # read it through Ltotal, TOA views must not.
-    if coordinate_mode == 'toa':
-        workflow.insert(project_raw_detector)
-        workflow[SampleGeometry] = SampleGeometry(None)
-    elif coordinate_mode == 'wavelength':
-        workflow.insert(project_wavelength_detector)
-        workflow.insert(sample_geometry)
-    else:
-        raise ValueError(f"Unsupported coordinate mode: {coordinate_mode!r}")
+    match spectral_axis:
+        case SpectralAxis.toa:
+            workflow.insert(project_raw_detector)
+            workflow[SampleGeometry] = SampleGeometry(None)
+        case SpectralAxis.wavelength:
+            workflow.insert(project_wavelength_detector)
+            workflow.insert(sample_geometry)
 
     # Add screen metadata provider (bridges projector to ROI providers)
     workflow.insert(get_screen_metadata)
@@ -124,7 +122,7 @@ def create_base_workflow(
     # Add pixel weighting provider
     workflow.insert(compute_pixel_weights)
 
-    # Add histogram and downstream providers (generic providers for both modes).
+    # Add histogram and downstream providers (generic providers for both axes).
     # detector_geometry stamps the move-detection coord; file-less sources override
     # DetectorGeometry with None (see DetectorDataSource).
     workflow.insert(detector_geometry)
@@ -134,7 +132,7 @@ def create_base_workflow(
     workflow.insert(counts_total)
     workflow.insert(counts_in_range)
 
-    # Add ROI providers (generic provider for both modes)
+    # Add ROI providers (generic provider for both axes)
     workflow.insert(roi_spectra)
     workflow.insert(roi_counts_in_range)
     workflow.insert(roi_detector_pixels)

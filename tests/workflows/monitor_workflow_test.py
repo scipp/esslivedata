@@ -13,6 +13,7 @@ import scipp as sc
 from ess.livedata.config.spectral_coords import (
     SPECTRAL_RANGE_HIGH_COORD,
     SPECTRAL_RANGE_LOW_COORD,
+    SpectralAxis,
 )
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.timestamp import Timestamp
@@ -41,6 +42,8 @@ from ess.livedata.workflows.monitor_workflow import (
 )
 from ess.livedata.workflows.monitor_workflow_specs import (
     MonitorDataParams,
+    MonitorHistogramOutputs,
+    MonitorHistogramWavelengthOutputs,
     register_monitor_workflow_specs,
 )
 from ess.livedata.workflows.monitor_workflow_types import (
@@ -98,42 +101,46 @@ class TestMonitorDataParams:
         assert edges.unit == sc.Unit('ms')
         assert len(edges) == 101  # num_bins + 1
 
-    def test_get_active_edges_toa_mode(self):
-        """Test get_active_edges returns TOA edges in TOA mode."""
+    def test_edges_along_toa(self):
         params = MonitorDataParams(
-            coordinate_mode=CoordinateModeSettings(mode='toa'),
             toa_edges=TOAEdges(start=0.0, stop=100.0, num_bins=50),
         )
-        edges = params.get_active_edges()
+        edges = params.edges(SpectralAxis.toa)
         assert edges.dim == 'time_of_arrival'
         assert len(edges) == 51
 
-    def test_get_active_edges_wavelength_mode(self):
-        """Test get_active_edges returns wavelength edges in wavelength mode."""
+    def test_edges_along_wavelength(self):
         params = MonitorDataParams(
-            coordinate_mode=CoordinateModeSettings(mode='wavelength'),
             wavelength_edges=WavelengthEdges(start=0.1, stop=10.0, num_bins=50),
         )
-        edges = params.get_active_edges()
+        edges = params.edges(SpectralAxis.wavelength)
         assert edges.dim == 'wavelength'
         assert len(edges) == 51
 
-    def test_get_active_range_returns_none_when_disabled(self):
-        """Test get_active_range returns None when range filter is disabled."""
-        params = MonitorDataParams(
-            coordinate_mode=CoordinateModeSettings(mode='toa'),
-        )
-        assert params.get_active_range() is None
+    @pytest.mark.parametrize(
+        ('mode', 'axes'),
+        [
+            ('toa', (SpectralAxis.toa,)),
+            ('wavelength', (SpectralAxis.wavelength,)),
+            ('both', (SpectralAxis.toa, SpectralAxis.wavelength)),
+        ],
+    )
+    def test_spectral_axes_of_mode(self, mode: str, axes) -> None:
+        params = MonitorDataParams(coordinate_mode=CoordinateModeSettings(mode=mode))
+        assert params.coordinate_mode.spectral_axes == axes
+
+    @pytest.mark.parametrize('axis', list(SpectralAxis))
+    def test_range_filter_returns_none_when_disabled(self, axis: SpectralAxis):
+        assert MonitorDataParams().range_filter(axis) is None
 
     @pytest.mark.parametrize(
         'unit', [TimeUnit.NS, TimeUnit.US, TimeUnit.MS, TimeUnit.S]
     )
-    def test_get_active_range_toa_mode_preserves_user_unit(self, unit: TimeUnit):
+    def test_toa_range_filter_preserves_user_unit(self, unit: TimeUnit):
         params = MonitorDataParams(
-            coordinate_mode=CoordinateModeSettings(mode='toa'),
             toa_range=TOARange(enabled=True, start=0.0, stop=71.4, unit=unit),
         )
-        range_filter = params.get_active_range()
+        range_filter = params.range_filter(SpectralAxis.toa)
         assert range_filter is not None
         low, high = range_filter
         assert low.unit == unit.value
@@ -142,16 +149,13 @@ class TestMonitorDataParams:
     @pytest.mark.parametrize(
         'unit', [WavelengthUnit.ANGSTROM, WavelengthUnit.NANOMETER]
     )
-    def test_get_active_range_wavelength_mode_preserves_user_unit(
-        self, unit: WavelengthUnit
-    ):
+    def test_wavelength_range_filter_preserves_user_unit(self, unit: WavelengthUnit):
         params = MonitorDataParams(
-            coordinate_mode=CoordinateModeSettings(mode='wavelength'),
             wavelength_range=WavelengthRangeFilter(
                 enabled=True, start=1.0, stop=5.0, unit=unit
             ),
         )
-        range_filter = params.get_active_range()
+        range_filter = params.range_filter(SpectralAxis.wavelength)
         assert range_filter is not None
         low, high = range_filter
         assert low.unit == unit.value
@@ -333,7 +337,7 @@ class TestCreateMonitorWorkflow:
         """Test that wavelength mode requires geometry_filename."""
         with pytest.raises(ValueError, match="geometry_filename is required"):
             create_monitor_workflow(
-                'monitor_1', toa_edges, coordinate_mode='wavelength'
+                'monitor_1', toa_edges, spectral_axis=SpectralAxis.wavelength
             )
 
     def test_context_keys_injected_after_creation(self, toa_edges):
@@ -617,14 +621,10 @@ class TestRegisterMonitorWorkflowSpecs:
         # Attach factory
         @handle.attach_factory()
         def _factory(source_name: str, params: MonitorDataParams):
-            mode = params.coordinate_mode.mode
-            if mode == 'wavelength':
-                raise NotImplementedError("wavelength mode not yet implemented")
             return create_monitor_workflow(
                 source_name=source_name,
-                edges=params.get_active_edges(),
-                range_filter=params.get_active_range(),
-                coordinate_mode=mode,
+                edges=params.edges(SpectralAxis.toa),
+                range_filter=params.range_filter(SpectralAxis.toa),
             )
 
         # Verify factory works by creating a workflow
@@ -725,7 +725,7 @@ class TestMonitorWorkflowWavelengthModeHistogramInput:
         workflow = create_monitor_workflow(
             'monitor_cave',
             wavelength_edges,
-            coordinate_mode='wavelength',
+            spectral_axis=SpectralAxis.wavelength,
             geometry_filename=str(geometry_filename),
         )
         # Inject the spec's binding by hand, as WorkflowFactory.create does.
@@ -756,18 +756,17 @@ class TestMonitorWorkflowWavelengthModeHistogramInput:
         # Finalize to get results
         results = workflow.finalize()
 
-        assert 'cumulative' in results
-        assert 'current' in results
-        assert 'counts_total' in results
-        assert 'counts_in_toa_range' in results
+        assert set(results) == set(
+            MonitorHistogramWavelengthOutputs.model_fields
+        ) - set(MonitorHistogramOutputs.model_fields)
 
-        # Check that we got valid results. In wavelength mode, counts may not be
+        # Check that we got valid results. Along wavelength, counts may not be
         # exactly preserved due to rebinning - some frame_time bins may fall
         # outside the target wavelength range. We verify non-zero counts to confirm
         # the workflow processed data successfully.
-        assert results['cumulative'].sum().value > 0
-        assert results['current'].sum().value > 0
-        assert results['counts_total'].value > 0
+        assert results['cumulative_wavelength'].sum().value > 0
+        assert results['current_wavelength'].sum().value > 0
+        assert results['counts_total_wavelength'].value > 0
 
 
 def _streamed_lut(filename) -> sc.DataArray:
@@ -880,7 +879,7 @@ class TestMonitorMotion:
         workflow = create_monitor_workflow(
             'monitor_cave',
             wavelength_edges,
-            coordinate_mode='wavelength',
+            spectral_axis=SpectralAxis.wavelength,
             geometry_filename=geometry_filename,
             **extra,
         )
@@ -919,7 +918,7 @@ class TestMonitorMotion:
 
         def counts_at(z):
             return self._cycle(self._build(**files), z, start=0, end=1000, lut=lut)[
-                'counts_total'
+                'counts_total_wavelength'
             ].value
 
         near = counts_at(-4.22)
@@ -951,7 +950,9 @@ class TestMonitorMotion:
         lut = _streamed_lut(lookup_table_filename)
         self._cycle(workflow, -4.22, start=0, end=1000, lut=lut)
         moved = self._cycle(workflow, -24.0, start=1000, end=2000, lut=lut)
-        assert sc.allclose(moved['cumulative'].data, moved['current'].data)
+        assert sc.allclose(
+            moved['cumulative_wavelength'].data, moved['current_wavelength'].data
+        )
 
     def test_disabling_reset_raises_on_move(
         self, wavelength_edges, geometry_filename, lookup_table_filename
@@ -982,7 +983,7 @@ class TestMonitorMotion:
         workflow = create_monitor_workflow(
             'monitor_cave',
             edges,
-            coordinate_mode='toa',
+            spectral_axis=SpectralAxis.toa,
             geometry_filename=geometry_filename,
         )
         workflow.build(transform_streams={self._PATH: 'mon_z'})

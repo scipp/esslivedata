@@ -18,14 +18,12 @@ Supports two projection modes:
 from .data_source import InstrumentDetectorSource, NeXusDetectorSource
 from .factory import DetectorViewFactory, bind_roi_requests
 from .types import (
-    CoordinateMode,
     GeometricViewConfig,
     LogicalViewConfig,
     SpectrumView,
 )
 
 __all__ = [
-    'CoordinateMode',
     'DetectorViewFactory',
     'GeometricViewConfig',
     'InstrumentDetectorSource',

@@ -178,12 +178,13 @@ def test_workflow_roundtrip(instrument_name: str, workflow_id: WorkflowId):
     assert job.workflow_id == workflow_id
 
 
+@pytest.mark.parametrize('mode', ['wavelength', 'both'])
 @pytest.mark.parametrize(
     ("instrument_name", "workflow_id"),
     _collect_wavelength_capable_factories(),
 )
 def test_wavelength_mode_workflow_can_be_instantiated(
-    instrument_name: str, workflow_id: WorkflowId
+    instrument_name: str, workflow_id: WorkflowId, mode: str
 ):
     """A spec offering wavelength mode must be able to build one.
 
@@ -206,7 +207,7 @@ def test_wavelength_mode_workflow_can_be_instantiated(
         aux_dict = adapter.aux_sources.get_defaults()
     params_class = adapter.set_aux_sources(aux_dict)
     assert params_class is not None
-    params_model = params_class(coordinate_mode={'mode': 'wavelength'})
+    params_model = params_class(coordinate_mode={'mode': mode})
 
     source_name = spec.source_names[0] if spec.source_names else "test_source"
     job_id = JobId(source_name=source_name, job_number=uuid.uuid4())

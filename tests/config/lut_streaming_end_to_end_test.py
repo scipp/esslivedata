@@ -16,6 +16,7 @@ selection, the reassembly provider, or the gate.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -25,12 +26,13 @@ from structlog.testing import capture_logs
 from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_stream
 from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.config.workflow_spec import JobId, WorkflowConfig
 from ess.livedata.core.context_outputs import ContextOutputExtractor
-from ess.livedata.core.job import JobData, JobReply, JobResult
-from ess.livedata.core.job_manager import JobFactory
-from ess.livedata.core.message import StreamKind
+from ess.livedata.core.job import JobData, JobReply, JobResult, JobState
+from ess.livedata.core.job_manager import JobFactory, JobManager, WorkflowData
+from ess.livedata.core.message import StreamId, StreamKind
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.kafka.message_adapter import FakeKafkaMessage
 from ess.livedata.kafka.routes import RoutingAdapterBuilder
@@ -339,19 +341,25 @@ def test_wavelength_job_gates_on_its_table_and_toa_job_does_not(
     dream: Instrument,
 ) -> None:
     """Nothing declares this: one params model reaches the table provider and
-    the other reduces straight from time of arrival, and the gate follows."""
+    the other reduces straight from time of arrival, and the gate follows. With
+    both, the table gates only the wavelength part."""
     params_model = _params_model(dream, 'monitor_histogram')
 
     toa = _create_job(dream, 'monitor_histogram', MONITOR, params_model())
-    wavelength = _create_job(
-        dream,
-        'monitor_histogram',
-        MONITOR,
-        params_model(coordinate_mode=CoordinateModeSettings(mode='wavelength')),
+    wavelength, both = (
+        _create_job(
+            dream,
+            'monitor_histogram',
+            MONITOR,
+            params_model(coordinate_mode=CoordinateModeSettings(mode=mode)),
+        )
+        for mode in ('wavelength', 'both')
     )
 
     assert toa.gating_streams == set()
     assert wavelength.gating_streams == {MONITOR_STREAM}
+    assert both.gating_streams == set()
+    assert both.deferred_gating_streams == {MONITOR_STREAM}
 
 
 def _run_wavelength_monitor_job(
@@ -383,11 +391,11 @@ def test_wavelength_monitor_job_consumes_the_streamed_table(
 
     assert not reply.has_error, reply.error_message
     assert result.error_message is None, result.error_message
-    assert result.data['cumulative'].unit == 'counts'
+    assert result.data['cumulative_wavelength'].unit == 'counts'
     # Events were actually converted, not dropped as NaN. Without this the test
     # passes on a table that assigns no wavelength at all, which is what it did
     # while the cascade was closed.
-    assert result.data['cumulative'].sum().value > 0
+    assert result.data['cumulative_wavelength'].sum().value > 0
 
 
 def _run_wavelength_detector_view(
@@ -428,7 +436,119 @@ def test_wavelength_detector_view_counts_only_events_with_a_wavelength(
     reply, result = _run_wavelength_detector_view(dream, ingested[DETECTOR_STREAM])
 
     assert not reply.has_error, reply.error_message
-    assert 0 < result.data['counts_total'].value < 200
+    assert 0 < result.data['counts_total_wavelength'].value < 200
+
+
+class TestBothSpectralAxes:
+    """A job in ``both`` mode publishes its time-of-arrival outputs without
+    waiting for the table, and its wavelength outputs once the table has arrived.
+
+    Driven through the ``JobManager``, which owns both gates: the table reaches
+    the job the way it does in a service, from the context cache once the
+    lookup-table job has published it (#1380).
+    """
+
+    @pytest.fixture(
+        params=[
+            ('monitor_histogram', MONITOR, _events_across_one_frame),
+            (
+                'detector_projection',
+                DETECTOR,
+                lambda: _detector_events_across_one_frame(count=200),
+            ),
+        ],
+        ids=['monitor', 'detector_view'],
+    )
+    def spec(self, request) -> tuple[str, str, Callable[[], sc.DataArray]]:
+        return request.param
+
+    @pytest.fixture
+    def cache(self) -> dict[str, sc.DataArray]:
+        """The context cache: stream name to the latest value published on it."""
+        return {}
+
+    @pytest.fixture
+    def manager(self, dream: Instrument, spec, cache) -> JobManager:
+        name, _, _ = spec
+        service = dream.workflow_factory.get_service(_spec_id(dream, name))
+        return JobManager(
+            JobFactory(dream, service_name=service),
+            context_reader=lambda names: {
+                StreamId(kind=StreamKind.LIVEDATA_CONTEXT, name=stream): value
+                for stream, value in cache.items()
+                if stream in names
+            },
+        )
+
+    @pytest.fixture
+    def job_id(self, dream: Instrument, spec, manager: JobManager) -> JobId:
+        name, source_name, _ = spec
+        params = _params_model(dream, name)(
+            coordinate_mode=CoordinateModeSettings(mode='both')
+        )
+        return manager.schedule_job(
+            WorkflowConfig.from_params(
+                workflow_id=_spec_id(dream, name),
+                job_id=JobId(source_name=source_name, job_number=uuid.uuid4()),
+                params=params.model_dump(),
+            )
+        )
+
+    @staticmethod
+    def _tick(manager: JobManager, spec, start: int) -> dict[str, sc.DataArray]:
+        _, source_name, events = spec
+        _, results = manager.process_jobs(
+            WorkflowData(
+                start_time=Timestamp.from_ns(start),
+                end_time=Timestamp.from_ns(start + 100),
+                data={StreamId(name=source_name): events()},
+            )
+        )
+        (result,) = results
+        assert result.error_message is None, result.error_message
+        return result.data
+
+    def test_wavelength_outputs_follow_the_table_without_holding_back_toa(
+        self,
+        dream: Instrument,
+        ingested: dict[str, sc.DataArray],
+        spec,
+        cache: dict[str, sc.DataArray],
+        manager: JobManager,
+        job_id: JobId,
+    ) -> None:
+        name, _, _ = spec
+        outputs = dream.workflow_factory[_spec_id(dream, name)].outputs
+        by_axis = {
+            axis: {f for f in outputs.model_fields if outputs.spectral_axis(f) == axis}
+            for axis in SpectralAxis
+        }
+        table_stream = (
+            DETECTOR_STREAM if name == 'detector_projection' else (MONITOR_STREAM)
+        )
+
+        before = self._tick(manager, spec, start=100)
+
+        assert by_axis[SpectralAxis.toa] <= set(before)
+        assert not by_axis[SpectralAxis.wavelength] & set(before)
+        status = manager.get_job_status(job_id)
+        assert status.state == JobState.warning
+        assert table_stream in status.warning_message
+
+        cache[table_stream] = ingested[table_stream]
+        after = self._tick(manager, spec, start=200)
+
+        assert by_axis[SpectralAxis.toa] | by_axis[SpectralAxis.wavelength] <= set(
+            after
+        )
+        assert after['cumulative'].coords['start_time'] == _at(100)
+        assert after['cumulative_wavelength'].coords['start_time'] == _at(200)
+        assert after['counts_total_cumulative_wavelength'].value > 0
+        assert manager.get_job_status(job_id).state == JobState.active
+
+
+def _at(ns: int) -> sc.Variable:
+    return Timestamp.from_ns(ns).to_scipp()
 
 
 _POWDER_AUX = {'cave_monitor': 'monitor_cave'}
@@ -503,7 +623,7 @@ def test_chopper_out_of_phase_empties_the_consumer(dream: Instrument) -> None:
 
     assert not reply.has_error, reply.error_message
     assert result.error_message is None, result.error_message
-    assert result.data['current'].sum().value == 0
+    assert result.data['current_wavelength'].sum().value == 0
 
 
 #: DREAM's rotation-speed setpoints as the timeseries service received them on
@@ -576,7 +696,7 @@ def test_dream_prod_setpoints_empty_the_consumer(dream: Instrument) -> None:
 
     assert not reply.has_error, reply.error_message
     assert result.error_message is None, result.error_message
-    assert result.data['current'].nansum().value == 0
+    assert result.data['current_wavelength'].nansum().value == 0
 
 
 @pytest.fixture(scope='module')
@@ -661,8 +781,8 @@ class TestLokiMotionAndRoles:
                 },
             )
 
-    @pytest.mark.parametrize('mode', ['toa', 'wavelength'])
-    def test_monitor_view_needs_a_table_only_in_wavelength_mode(
+    @pytest.mark.parametrize('mode', ['toa', 'wavelength', 'both'])
+    def test_monitor_view_needs_a_table_only_for_wavelength(
         self, loki: Instrument, mode: str
     ) -> None:
         """Same failure as above, for a job on the monitor itself."""
@@ -724,6 +844,14 @@ class TestLokiSampleMove:
         expected = _LOKI_SAMPLE_MOTORS if mode == 'wavelength' else set()
         assert job.gating_streams & _LOKI_SAMPLE_MOTORS == expected
 
+    def test_with_both_only_the_wavelength_part_waits_for_the_sample(
+        self, loki: Instrument
+    ) -> None:
+        job = _loki_xy_projection(loki, 'both')
+
+        assert not job.gating_streams & (_LOKI_SAMPLE_MOTORS | {DETECTOR_STREAM})
+        assert _LOKI_SAMPLE_MOTORS | {DETECTOR_STREAM} <= job.deferred_gating_streams
+
     def test_wavelength_view_resets_when_the_sample_moves(
         self, loki: Instrument
     ) -> None:
@@ -763,11 +891,14 @@ class TestLokiSampleMove:
         unmoved = update(z=0.0)
         moved = update(z=200.0)
 
-        per_update = first['counts_total'].value
+        per_update = first['counts_total_wavelength'].value
         assert per_update > 0
-        assert unmoved['counts_total_cumulative'].value == 2 * per_update
-        assert moved['counts_total'].value != per_update
-        assert moved['counts_total_cumulative'].value == moved['counts_total'].value
+        assert unmoved['counts_total_cumulative_wavelength'].value == 2 * per_update
+        assert moved['counts_total_wavelength'].value != per_update
+        assert (
+            moved['counts_total_cumulative_wavelength'].value
+            == moved['counts_total_wavelength'].value
+        )
 
 
 @pytest.fixture(scope='module')
@@ -920,7 +1051,7 @@ class TestEstiaReflectometry:
 
         assert not reply.has_error, reply.error_message
         assert result.error_message is None, result.error_message
-        cumulative = result.data['cumulative']
+        cumulative = result.data['cumulative_wavelength']
         assert 'wavelength' in cumulative.coords
         assert cumulative.sum().value > 0
 
@@ -992,7 +1123,7 @@ class TestTblWavelengthViews:
 
         assert not reply.has_error, reply.error_message
         assert result.error_message is None, result.error_message
-        counts = result.data['counts_total_cumulative']
+        counts = result.data['counts_total_cumulative_wavelength']
         assert counts.value > 0
 
     def test_monitor_reduces_to_wavelength(
@@ -1031,7 +1162,7 @@ class TestTblWavelengthViews:
 
         assert not reply.has_error, reply.error_message
         assert result.error_message is None, result.error_message
-        cumulative = result.data['cumulative']
+        cumulative = result.data['cumulative_wavelength']
         assert 'wavelength' in cumulative.coords
         assert cumulative.sum().value > 0
 

@@ -9,6 +9,10 @@ import pytest
 from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
 from ess.livedata.config.roi_names import roi_stream_name
+from ess.livedata.config.spectral_coords import (
+    SPECTRAL_RANGE_LOW_COORD,
+    SpectralAxis,
+)
 from ess.livedata.config.stream import NO_DEFAULT
 from ess.livedata.config.workflow_spec import DETECTORS, WorkflowId
 from ess.livedata.parameter_models import (
@@ -23,12 +27,12 @@ from ess.livedata.workflows.detector_view.types import (
     ROIRectangleRequest,
 )
 from ess.livedata.workflows.detector_view_specs import (
-    CoordinateModeSettings,
     DetectorViewOutputs,
     DetectorViewOutputsBase,
     DetectorViewParams,
     SpectrumViewSpec,
     TOAOnlyDetectorViewParams,
+    make_detector_view_outputs,
     make_detector_view_params,
 )
 
@@ -183,18 +187,17 @@ class TestLoadFactoriesROIBindings:
         assert tbl.workflow_factory.registration(workflow_id).context_bindings == ()
 
 
-class TestDetectorViewParamsGetActiveRange:
-    """Tests for DetectorViewParams.get_active_range() unit handling."""
+class TestDetectorViewParamsRangeFilter:
+    """Tests for DetectorViewParams.range_filter() unit handling."""
 
     @pytest.mark.parametrize(
         'unit', [TimeUnit.NS, TimeUnit.US, TimeUnit.MS, TimeUnit.S]
     )
     def test_toa_range_preserves_user_unit(self, unit: TimeUnit):
         params = DetectorViewParams(
-            coordinate_mode=CoordinateModeSettings(mode='toa'),
             toa_range=TOARange(enabled=True, start=0.0, stop=71.4, unit=unit),
         )
-        range_filter = params.get_active_range()
+        range_filter = params.range_filter(SpectralAxis.toa)
         assert range_filter is not None
         low, high = range_filter
         assert low.unit == unit.value
@@ -205,23 +208,26 @@ class TestDetectorViewParamsGetActiveRange:
     )
     def test_wavelength_range_preserves_user_unit(self, unit: WavelengthUnit):
         params = DetectorViewParams(
-            coordinate_mode=CoordinateModeSettings(mode='wavelength'),
             wavelength_range=WavelengthRangeFilter(
                 enabled=True, start=1.0, stop=5.0, unit=unit
             ),
         )
-        range_filter = params.get_active_range()
+        range_filter = params.range_filter(SpectralAxis.wavelength)
         assert range_filter is not None
         low, high = range_filter
         assert low.unit == unit.value
         assert high.unit == unit.value
 
     def test_disabled_range_returns_none(self):
-        params = DetectorViewParams(
-            coordinate_mode=CoordinateModeSettings(mode='toa'),
-            toa_range=TOARange(enabled=False),
-        )
-        assert params.get_active_range() is None
+        params = DetectorViewParams(toa_range=TOARange(enabled=False))
+        assert params.range_filter(SpectralAxis.toa) is None
+
+    def test_toa_only_params_have_no_wavelength_axis(self):
+        params = TOAOnlyDetectorViewParams()
+        with pytest.raises(KeyError):
+            params.edges(SpectralAxis.wavelength)
+        with pytest.raises(KeyError):
+            params.range_filter(SpectralAxis.wavelength)
 
 
 class TestDetectorViewCoordinateModeRestriction:
@@ -233,16 +239,17 @@ class TestDetectorViewCoordinateModeRestriction:
     on one spec (ADR 0010).
     """
 
-    def test_toa_only_params_reject_wavelength(self):
+    @pytest.mark.parametrize('mode', ['wavelength', 'both'])
+    def test_toa_only_params_reject_wavelength(self, mode: str):
         with pytest.raises(pydantic.ValidationError):
-            TOAOnlyDetectorViewParams(coordinate_mode={'mode': 'wavelength'})
+            TOAOnlyDetectorViewParams(coordinate_mode={'mode': mode})
 
     def test_toa_only_params_carry_no_wavelength_fields(self):
         assert 'wavelength_edges' not in TOAOnlyDetectorViewParams.model_fields
         assert 'wavelength_range' not in TOAOnlyDetectorViewParams.model_fields
 
-    def test_both_modes_remain_available_on_the_unrestricted_model(self):
-        for mode in ('toa', 'wavelength'):
+    def test_every_mode_is_available_on_the_unrestricted_model(self):
+        for mode in ('toa', 'wavelength', 'both'):
             params = DetectorViewParams(coordinate_mode={'mode': mode})
             assert params.coordinate_mode.mode == mode
 
@@ -266,14 +273,96 @@ class TestDetectorViewCoordinateModeRestriction:
 
 def test_only_images_with_a_spectral_axis_declare_spectral_range() -> None:
     """Area-detector (camera) images are not summed over a spectral axis."""
-    from ess.livedata.config.spectral_coords import SPECTRAL_RANGE_LOW_COORD
-    from ess.livedata.workflows.detector_view_specs import (
-        AreaDetectorViewOutputs,
-        DetectorViewOutputsBase,
-    )
+    from ess.livedata.workflows.detector_view_specs import AreaDetectorViewOutputs
 
     for field in ('cumulative', 'current'):
         detector_view = DetectorViewOutputsBase.model_fields[field].default_factory()
         area = AreaDetectorViewOutputs.model_fields[field].default_factory()
         assert SPECTRAL_RANGE_LOW_COORD in detector_view.coords
         assert SPECTRAL_RANGE_LOW_COORD not in area.coords
+
+
+def _spectrum_view() -> SpectrumViewSpec:
+    return SpectrumViewSpec(transform=lambda da: da, output_dims=['group'])
+
+
+class TestWavelengthOutputs:
+    """Outputs offering wavelength carry a twin of every time-of-arrival field."""
+
+    def test_toa_only_outputs_have_toa_fields_only(self) -> None:
+        outputs = make_detector_view_outputs(spectrum_view=_spectrum_view())
+
+        assert {outputs.spectral_axis(name) for name in outputs.model_fields} == {
+            SpectralAxis.toa,
+            None,
+        }
+
+    def test_every_toa_field_has_a_wavelength_twin(self) -> None:
+        outputs = make_detector_view_outputs(
+            output_ndim=1, spectrum_view=_spectrum_view(), wavelength=True
+        )
+
+        twins = {
+            'cumulative': 'cumulative_wavelength',
+            'current': 'current_wavelength',
+            'counts_total_cumulative': 'counts_total_cumulative_wavelength',
+            'counts_total': 'counts_total_wavelength',
+            'counts_in_toa_range_cumulative': 'counts_in_wavelength_range_cumulative',
+            'counts_in_toa_range': 'counts_in_wavelength_range',
+            'roi_spectra_cumulative': 'roi_spectra_cumulative_wavelength',
+            'roi_spectra_current': 'roi_spectra_current_wavelength',
+            'roi_counts_in_range_cumulative': (
+                'roi_counts_in_range_cumulative_wavelength'
+            ),
+            'roi_counts_in_range_current': 'roi_counts_in_range_current_wavelength',
+            'spectrum_view': 'spectrum_view_wavelength',
+        }
+        for axis, names in (
+            (SpectralAxis.toa, set(twins)),
+            (SpectralAxis.wavelength, set(twins.values())),
+        ):
+            assert {
+                name
+                for name in outputs.model_fields
+                if outputs.spectral_axis(name) == axis
+            } == names
+        for toa, wavelength in twins.items():
+            assert outputs.temporality(wavelength) == outputs.temporality(toa)
+
+    def test_readbacks_have_no_twin(self) -> None:
+        outputs = make_detector_view_outputs(wavelength=True)
+
+        assert outputs.spectral_axis('roi_rectangle') is None
+        assert 'roi_rectangle_wavelength' not in outputs.model_fields
+
+    @pytest.mark.parametrize(
+        ('field', 'coord'),
+        [
+            ('roi_spectra_cumulative_wavelength', 'wavelength'),
+            ('counts_in_wavelength_range', SPECTRAL_RANGE_LOW_COORD),
+            ('cumulative_wavelength', SPECTRAL_RANGE_LOW_COORD),
+        ],
+    )
+    def test_wavelength_templates_are_in_angstrom(self, field: str, coord: str):
+        outputs = make_detector_view_outputs(wavelength=True)
+
+        template = outputs.model_fields[field].default_factory()
+
+        assert 'time_of_arrival' not in template.dims
+        assert template.coords[coord].unit == 'angstrom'
+
+    def test_views_resolve_each_axis(self) -> None:
+        instrument = Instrument(name='test_instrument')
+        handle = _register_detector_view(
+            instrument,
+            ['detector1'],
+            outputs=make_detector_view_outputs(wavelength=True),
+        )
+        spec = instrument.workflow_factory[handle.workflow_id]
+
+        assert spec.field_for('image', 'since_start', SpectralAxis.toa) == 'cumulative'
+        assert (
+            spec.field_for('total_in_range', 'per_update', SpectralAxis.wavelength)
+            == 'counts_in_wavelength_range'
+        )
+        assert spec.spectral_axis_options('roi_rectangle') == frozenset()
