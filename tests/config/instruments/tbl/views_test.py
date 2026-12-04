@@ -116,7 +116,7 @@ def _assert_image_upright_as_seen_from_sample(image: sc.DataArray) -> None:
 @pytest.mark.parametrize('source_name', ['he3_bank_0', 'he3_bank_1'])
 def test_he3_geometry_file_still_draws_tubes_vertical(source_name: str) -> None:
     # Pins the known error that get_he3_detector_view corrects for. If this fails,
-    # the geometry file was fixed: drop the x/y swap here and fix the view.
+    # the geometry file was fixed: drop the rotation here and fix the view.
     pixels = _lab_positions(source_name).rename_dims(dim_0='tube', dim_1='pixel')
     assert np.all(np.diff(_along(pixels.coords['y'], 'pixel')) > 0)
     assert np.all(np.diff(_along(pixels.coords['x'], 'tube')) > 0)
@@ -124,13 +124,18 @@ def test_he3_geometry_file_still_draws_tubes_vertical(source_name: str) -> None:
 
 @pytest.mark.parametrize('source_name', ['he3_bank_0', 'he3_bank_1'])
 def test_he3_image_is_upright_as_seen_from_sample(source_name: str) -> None:
-    # The geometry file has x and y swapped, see get_he3_detector_view.
+    # The geometry file misses a -90 degree rotation about the beam, see
+    # get_he3_detector_view.
     pixels = _lab_positions(source_name)
     x, y = pixels.coords['x'], pixels.coords['y']
-    pixels.coords['x'], pixels.coords['y'] = y, x
+    pixels.coords['x'], pixels.coords['y'] = y, -x
     image = project_pixels('tbl', 'he3_detector_view', source_name, pixels)
     assert image.dims == ('tube', 'pixel')
     _assert_image_upright_as_seen_from_sample(image)
+    # The first detector number is at the top right as seen from the sample, the
+    # top left as seen from behind the detector.
+    first = image.coords['detector_number'].min()
+    assert_identical(image.coords['detector_number']['tube', -1]['pixel', -1], first)
 
 
 def test_ngem_image_is_upright_as_seen_from_sample() -> None:
