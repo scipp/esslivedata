@@ -13,6 +13,7 @@ import structlog
 
 from ess.livedata.workflows.workflow_factory import Workflow
 
+from ..config.source_pulses import stamped_source_pulses
 from ..config.workflow_spec import JobId, ResultKey, WorkflowId
 from .timestamp import Timestamp
 
@@ -330,6 +331,7 @@ class Job:
         self._source_names = source_names
         self._reset_on_run_transition = reset_on_run_transition
         self._supports_reset = supports_reset
+        self._source_pulses: tuple[float, int] | None = None
         self._input_streams: set[str] = input_streams
         self._gating_streams: set[str] = gating_streams
         self._context_defaults: dict[str, Any] = context_defaults or {}
@@ -400,8 +402,29 @@ class Job:
     def supports_reset(self) -> bool:
         return self._supports_reset
 
+    def _reset_if_source_pulses_changed(self, data: JobData) -> None:
+        """Reset if the event data were rebinned to another source pulse pattern.
+
+        Data of different patterns cannot be combined: a new period changes the
+        time-of-arrival axis and the wavelength lookup table, and events rebinned
+        with another phase are assigned to the wrong pulses. A job thus starts
+        over with the first batch of a new pattern, as on a run transition.
+        """
+        pulses = stamped_source_pulses({**data.primary_data, **data.aux_data})
+        if pulses is None:
+            return
+        if self._source_pulses not in (None, pulses):
+            logger.info(
+                'job_reset_on_source_pulses_change',
+                job_id=str(self._job_id),
+                source_period_s=pulses[0],
+            )
+            self.reset()
+        self._source_pulses = pulses
+
     def add(self, data: JobData) -> JobReply:
         try:
+            self._reset_if_source_pulses_changed(data)
             # Primary and aux data are both keyed by canonical stream name, which
             # is exactly how the workflow's dynamic/context keys are keyed (aux
             # roles are resolved at workflow construction). No remapping needed.

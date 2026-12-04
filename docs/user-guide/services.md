@@ -36,7 +36,7 @@ python -m ess.livedata.services.fake_detectors --instrument dummy
 python -m ess.livedata.services.fake_logdata --instrument dummy
 ```
 
-With `LIVEDATA_FAKE_SOURCE_RATE` (in Hz) set, the fake detectors and monitors send events from every `14 Hz / rate`-th tick only, with a tail into the following ticks, and the fake log data producer sends the timing stream the services derive the [source pulse pattern](deployment.md#reduced-source-rate) from.
+With `LIVEDATA_FAKE_SOURCE_RATE` set to `7` or `1` (in Hz), the fake detectors and monitors send events from every 2nd or 14th tick only, with a tail into the following ticks, and the fake log data producer sends the timing stream the services derive the [source pulse pattern](deployment.md#reduced-source-rate) from.
 For example, to run the TBL stack at 1 Hz:
 
 ```sh

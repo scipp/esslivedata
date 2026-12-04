@@ -13,6 +13,7 @@ from ess.livedata.config.source_pulses import (
     SourcePulses,
     SourcePulseTracker,
     resolve_toa_edges,
+    stamped_source_pulses,
 )
 
 N = EVIDENCE_SPACINGS
@@ -44,14 +45,13 @@ def test_reads_rate_and_reference_from_environment(
     assert sc.allclose(source_pulses.period, sc.scalar(1.0, unit='s'))
 
 
-def test_period_is_a_whole_number_of_ticks() -> None:
-    source_pulses = SourcePulses(
-        rate=sc.scalar(14 / 3, unit='Hz'),
-        reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
-    )
-
-    assert source_pulses.ticks_per_pulse == 3
-    assert sc.allclose(source_pulses.period, sc.scalar(3 / 14, unit='s'))
+@pytest.mark.parametrize('rate_hz', [14 / 3, 2.0, 0.5, 28.0])
+def test_rate_other_than_14_7_or_1_hz_is_rejected(rate_hz: float) -> None:
+    with pytest.raises(ValueError, match='14 Hz, 7 Hz or 1 Hz'):
+        SourcePulses(
+            rate=sc.scalar(rate_hz, unit='Hz'),
+            reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
+        )
 
 
 @pytest.mark.parametrize(
@@ -112,28 +112,63 @@ def _ticks_per_pulse(times: list[int]) -> list[int]:
     return result
 
 
+def _events() -> sc.DataArray:
+    """Event data of two pixels, without the coords of a pattern."""
+    table = sc.DataArray(sc.ones(dims=['event'], shape=[4], unit='counts'))
+    begin = sc.array(dims=['detector_number'], values=[0, 2], unit=None)
+    return sc.DataArray(sc.bins(begin=begin, dim='event', data=table))
+
+
 class TestResolveToaEdges:
     EDGES = sc.linspace('time_of_arrival', 0.0, 1.0, num=3)
 
-    def test_source_periods_scale_with_the_period_of_the_data(self) -> None:
+    def test_source_periods_scale_with_the_period_of_the_events(self) -> None:
         pulses = _one_hz(sc.datetime('2026-01-01T00:00:00', unit='ns'))
-        data = sc.DataArray(sc.scalar(1.0), coords=pulses.coords)
 
-        edges = resolve_toa_edges(self.EDGES, data)
+        edges = resolve_toa_edges(self.EDGES, _events().assign_coords(pulses.coords))
 
         expected = sc.linspace('time_of_arrival', 0.0, 1000.0, num=3, unit='ms')
         assert sc.allclose(edges, expected)
 
-    def test_data_without_period_get_one_tick(self) -> None:
+    def test_events_without_period_raise(self) -> None:
+        with pytest.raises(KeyError, match='source_period'):
+            resolve_toa_edges(self.EDGES, _events())
+
+    def test_histograms_get_one_tick(self) -> None:
         edges = resolve_toa_edges(self.EDGES, sc.DataArray(sc.scalar(1.0)))
 
         assert sc.allclose(edges[-1], sc.scalar(1000 / 14, unit='ms'))
 
     def test_edges_in_a_unit_of_time_are_kept(self) -> None:
         edges = sc.linspace('time_of_arrival', 0.0, 10.0, num=3, unit='us')
-        data = sc.DataArray(sc.scalar(1.0), coords=SourcePulses().coords)
+        data = _events().assign_coords(SourcePulses().coords)
 
         assert resolve_toa_edges(edges, data) is edges
+
+
+class TestStampedSourcePulses:
+    def test_period_and_reference_of_the_event_data(self) -> None:
+        reference = sc.datetime('2026-01-01T00:00:00', unit='ns')
+        events = _events().assign_coords(_one_hz(reference).coords)
+
+        pulses = stamped_source_pulses({'log': sc.scalar(1.0), 'detector': events})
+
+        assert pulses == (1.0, reference.value.astype('int64'))
+
+    def test_differs_between_patterns_on_other_ticks(self) -> None:
+        reference = sc.datetime('2026-01-01T00:00:00', unit='ns')
+        shifted = reference + sc.scalar(round(TICK_NS), unit='ns')
+
+        patterns = [SourcePulses(), _one_hz(reference), _one_hz(shifted)]
+        stamped = {
+            stamped_source_pulses({'detector': _events().assign_coords(p.coords)})
+            for p in patterns
+        }
+
+        assert len(stamped) == 3
+
+    def test_none_without_event_data(self) -> None:
+        assert stamped_source_pulses({'log': sc.scalar(1.0), 'other': None}) is None
 
 
 class TestSourcePulseTracker:
@@ -265,6 +300,28 @@ class TestSourcePulseTracker:
 
         assert logs == []
 
+    @pytest.mark.parametrize('ticks', [3, 28, 42])
+    def test_regular_pulses_at_an_unsupported_rate_are_14_hz_with_a_warning(
+        self, ticks: int
+    ) -> None:
+        tracker = SourcePulseTracker()
+
+        with capture_logs() as logs:
+            for t in _ticks(*[ticks] * (N + 3)):
+                tracker.add_update(t)
+
+        assert tracker.current.ticks_per_pulse == 1
+        assert [e['event'] for e in logs] == ['source_pulses_unsupported_rate']
+        assert logs[0]['rate_hz'] == pytest.approx(14 / ticks)
+
+    def test_leaves_an_unsupported_rate_for_a_supported_one(self) -> None:
+        tracker = SourcePulseTracker()
+
+        for t in _ticks(*[3] * N, *[14] * N):
+            tracker.add_update(t)
+
+        assert tracker.current.ticks_per_pulse == 14
+
     def test_override_ignores_the_stream(self) -> None:
         override = SourcePulses(
             rate=sc.scalar(7.0, unit='Hz'), reference=sc.datetime(T0, unit='ns')
@@ -285,7 +342,7 @@ def test_equivalent_patterns_put_pulses_on_the_same_ticks() -> None:
     assert a.equivalent(_one_hz(reference + 3 * one_second))
     assert not a.equivalent(_one_hz(reference + sc.scalar(round(TICK_NS), unit='ns')))
     assert not a.equivalent(
-        SourcePulses(rate=sc.scalar(2.0, unit='Hz'), reference=reference)
+        SourcePulses(rate=sc.scalar(7.0, unit='Hz'), reference=reference)
     )
     assert SourcePulses().equivalent(
         SourcePulses(rate=sc.scalar(14.0, unit='Hz'), reference=reference)

@@ -430,23 +430,6 @@ class TestMonitorWorkflowIntegration:
         assert sc.identical(edges[0], sc.scalar(0.0, unit='ms'))
         assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))
 
-    def test_change_of_source_pulse_pattern_resets_cumulative(
-        self, sample_binned_events
-    ):
-        workflow = create_monitor_workflow('monitor_1', TOAEdges().get_edges())
-        workflow.build()
-        for rate_hz in (1.0, 14.0):
-            workflow.accumulate(
-                {'monitor_1': self._at_source_rate(sample_binned_events, rate_hz)},
-                start_time=Timestamp.from_ns(0),
-                end_time=Timestamp.from_ns(1000),
-            )
-            results = workflow.finalize()
-
-        edges = results['cumulative'].coords['time_of_arrival']
-        assert sc.allclose(edges[-1], sc.scalar(1000 / 14, unit='ms'))
-        assert results['counts_total_cumulative'].value == 5.0
-
     def test_time_coords_on_delta_outputs(self, toa_edges, sample_binned_events):
         """Delta outputs get start_time and time coords bounding the window."""
         workflow = create_monitor_workflow('monitor_1', toa_edges)

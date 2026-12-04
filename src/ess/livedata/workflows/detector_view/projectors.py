@@ -126,7 +126,9 @@ class GeometricProjector:
         -------
         :
             Binned data with screen coordinates as outer dimensions,
-            preserving events with TOF information.
+            preserving events with TOF information. Scalar coords of ``events``
+            are kept, as by :class:`LogicalProjector`: the preprocessors stamp the
+            source period and the source resolution there.
         """
         # Extract flat event table from bins, discarding the pixel binning structure.
         # This is more efficient than using bin(dim='detector_number', ...) which
@@ -178,7 +180,9 @@ class GeometricProjector:
         )
 
         # Bin by screen coordinates (preserving events)
-        return flat_events.bin(self._edges)
+        return flat_events.bin(self._edges).assign_coords(
+            {name: coord for name, coord in events.coords.items() if coord.ndim == 0}
+        )
 
     def compute_weights(self) -> sc.DataArray:
         """

@@ -112,7 +112,9 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   `Instrument.source_pulses_override` (from the environment) replaces it.
   `ToNXevent_data` rebins event data to it, so downstream `event_time_zero`
   marks source pulses even if the stream marks every tick, and stamps it as the
-  `source_period` and `source_pulse_reference` coords.
+  `source_period` and `source_pulse_reference` coords. A job resets when the
+  pattern stamped on its event data changes. Only 14 Hz, 7 Hz and 1 Hz are
+  accepted.
 - **Run control** — `RunStart`/`RunStop` messages from the ESS filewriter topic
   (`core/message.py`), driving job schedule transitions.
 - **Heartbeat** — periodic (~2 s) status publication from each backend worker:

@@ -25,8 +25,9 @@ implementation rebuilds the array and drops them, whereas this one passes them
 through when grouping as well as when skipping it. ``GroupByPixel`` groups with
 this function too. The preprocessors rely on that to carry ``SOURCE_RESOLUTION``
 and the source pulse pattern (``SOURCE_PERIOD_COORD``,
-``SOURCE_PULSE_REFERENCE_COORD``) to the workflows, which reset cumulative outputs
-when they change and resolve time-of-arrival edges given in source periods.
+``SOURCE_PULSE_REFERENCE_COORD``) to the jobs. Cumulative outputs reset when the
+source resolution changes, jobs reset when the pattern changes, and
+time-of-arrival edges given in source periods are resolved with the period.
 Unlike ``DETECTOR_TRANSFORM``, which the workflow re-stamps from a static pipeline
 value, these are only known to the preprocessor and have nowhere else to come
 from. ``tests/services/detector_data_test.py`` covers the resulting resets end to

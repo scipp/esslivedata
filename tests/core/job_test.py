@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 import scipp as sc
 
+from ess.livedata.config.source_pulses import SourcePulses
 from ess.livedata.config.workflow_spec import JobSchedule, WorkflowId
 from ess.livedata.core.job import Job, JobData, JobId, JobResult
 from ess.livedata.core.timestamp import Timestamp
@@ -712,6 +713,50 @@ class TestJob:
         assert fake_processor.clear_calls == 1
         assert sample_job.start_time is None
         assert sample_job.end_time is None
+
+    @staticmethod
+    def _event_batch(source_pulses: SourcePulses, start_ns: int) -> JobData:
+        """A batch of event data rebinned to ``source_pulses`` by the service."""
+        table = sc.DataArray(sc.ones(dims=['event'], shape=[2], unit='counts'))
+        begin = sc.array(dims=['detector_number'], values=[0], unit=None)
+        events = sc.DataArray(
+            sc.bins(begin=begin, dim='event', data=table), coords=source_pulses.coords
+        )
+        return JobData(
+            start_time=Timestamp.from_ns(start_ns),
+            end_time=Timestamp.from_ns(start_ns + 100),
+            primary_data={"test_source": events},
+            aux_data={},
+        )
+
+    def test_change_of_source_pulse_pattern_resets_before_accumulating(
+        self, sample_job, fake_processor
+    ):
+        """Data rebinned to another pattern start the job over, times included."""
+        one_hz = SourcePulses(
+            rate=sc.scalar(1.0, unit='Hz'),
+            reference=sc.datetime('2026-01-01T00:00:00', unit='ns'),
+        )
+        sample_job.add(self._event_batch(SourcePulses(), start_ns=100))
+        sample_job.add(self._event_batch(SourcePulses(), start_ns=200))
+        assert fake_processor.clear_calls == 0
+
+        sample_job.add(self._event_batch(one_hz, start_ns=300))
+
+        assert fake_processor.clear_calls == 1
+        # The fake drops its accumulated batches on clear: only the new one is left.
+        assert len(fake_processor.accumulate_calls) == 1
+        assert sample_job.start_time == Timestamp.from_ns(300)
+
+    def test_batch_without_event_data_keeps_the_source_pulse_pattern(
+        self, sample_job, sample_job_data, fake_processor
+    ):
+        """Log-only batches carry no pattern and must not look like a change."""
+        sample_job.add(self._event_batch(SourcePulses(), start_ns=100))
+        sample_job.add(sample_job_data)
+        sample_job.add(self._event_batch(SourcePulses(), start_ns=300))
+
+        assert fake_processor.clear_calls == 0
 
     def test_can_get_after_error_in_add(self, fake_processor, sample_workflow_id):
         """Adding bad data should not directly affect get()."""

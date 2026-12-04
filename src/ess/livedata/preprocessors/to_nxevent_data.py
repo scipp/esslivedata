@@ -149,7 +149,7 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
     The pattern is read from ``source_pulses`` on every :meth:`get`, so it may
     change at runtime. The result carries the pattern as scalar coords (see
     :attr:`SourcePulses.coords`), which resolve time-of-arrival edges given in
-    source periods and reset cumulative outputs when the pattern changes.
+    source periods and reset the jobs when the pattern changes.
 
     Parameters
     ----------

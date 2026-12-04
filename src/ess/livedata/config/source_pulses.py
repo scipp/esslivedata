@@ -2,12 +2,13 @@
 # Copyright (c) 2026 Scipp contributors (https://github.com/scipp)
 """Which ticks of the 14 Hz ESS timing system carry a source pulse.
 
-At a reduced source rate (e.g. 1 Hz or 7 Hz during commissioning),
+At a reduced source rate (7 Hz or 1 Hz, e.g. during commissioning),
 ``event_time_zero`` (ETZ) may still mark every 14 Hz tick while only every
 ``14 Hz / rate``-th tick carries a beam pulse. The backend derives this pattern at
 runtime from the accelerator timing stream, the PV :data:`NI_ACQ_START_PV`. It
 counts the beam pulses sent to the target, and each update carries the ETZ of
-its pulse (plus 11 ns), so the spacing of the updates is the source period.
+its pulse (plus 11 ns), so the spacings of the updates are multiples of the source
+period.
 :class:`SourcePulseTracker` derives the pattern from the newest updates with
 :func:`ess.reduce.nexus.derive_source_pulse_pattern`.
 
@@ -25,8 +26,9 @@ from __future__ import annotations
 import math
 import os
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import scipp as sc
@@ -60,15 +62,16 @@ SOURCE_PERIOD_COORD = 'source_period'
 """Scalar coord of event data: the period of the source pulses they were rebinned to.
 
 Stamped by ``ToNXevent_data``. Time-of-arrival edges given in units of the source
-period are resolved with it, and cumulative outputs reset when it changes.
+period are resolved with it, and jobs reset when it changes (see
+:func:`stamped_source_pulses`).
 """
 
 SOURCE_PULSE_REFERENCE_COORD = 'source_pulse_reference'
 """Scalar coord of event data: ETZ of a beam pulse of the pattern they were rebinned to.
 
-Stamped by ``ToNXevent_data``. Cumulative outputs reset when it changes, i.e., when
-the beam moves to other ticks. With a pulse on every tick it is the epoch, which is a
-tick too, so that the coords of the outputs do not come and go with the rate.
+Stamped by ``ToNXevent_data``. Jobs reset when it changes, i.e., when the beam
+moves to other ticks. With a pulse on every tick it is the epoch, which is a tick
+too, so that the coords of the outputs do not come and go with the rate.
 """
 
 EVIDENCE_SPACINGS = 10
@@ -78,6 +81,15 @@ A new rate takes effect only once this many consecutive spacings establish it,
 after a rate change for example. With fewer, missed pulses can by chance make all
 spacings multiples of twice the ticks per pulse, see
 :func:`ess.reduce.nexus.derive_source_pulse_pattern`."""
+
+SUPPORTED_TICKS_PER_PULSE = (1, 2, 14)
+"""Ticks per source pulse of the rates ESS operates at: 14 Hz, 7 Hz and 1 Hz.
+
+Other patterns are rejected. This bounds ``event_time_offset`` after rebinning to
+1 s, which fits the int32 nanoseconds of ``ToNXevent_data``, and keeps timing data
+that are regular by accident, e.g. single shots every few seconds, from merging
+ticks.
+"""
 
 GRID_TOLERANCE = 0.25
 """Largest distance between equivalent references, in ticks, see
@@ -91,15 +103,14 @@ SILENCE_TIMEOUT_NS = 60_000_000_000
 class SourcePulses:
     """Which 14 Hz ticks carry a source pulse, i.e., the source pulse pattern.
 
-    The same fields and checks as :class:`ess.reduce.nexus.types.SourcePulsePattern`,
-    which consumers build from these with :meth:`to_pattern`. A livedata type, so
-    that the dashboard, which imports the instrument configuration, need not
-    import ``ess.reduce``.
+    The fields of :class:`ess.reduce.nexus.types.SourcePulsePattern`, which
+    consumers build from these with :meth:`to_pattern`, restricted to the rates
+    ESS operates at (:data:`SUPPORTED_TICKS_PER_PULSE`).
 
     Parameters
     ----------
     rate:
-        Source pulse rate. Must be 14 Hz divided by a whole number.
+        Source pulse rate: 14 Hz, 7 Hz or 1 Hz.
     reference:
         ETZ of any one source pulse, as a datetime64 scalar. Required if the rate
         is below 14 Hz.
@@ -112,13 +123,9 @@ class SourcePulses:
         if not isinstance(self.rate, sc.Variable) or self.rate.ndim != 0:
             raise TypeError(f"rate must be a scalar variable, got {self.rate!r}.")
         ratio = (TICK_FREQUENCY / self.rate).to(unit='').value
-        if not (
-            math.isfinite(ratio)
-            and ratio > 0.5
-            and abs(ratio - round(ratio)) <= 1e-6 * ratio
-        ):
+        if not any(math.isclose(ratio, ticks) for ticks in SUPPORTED_TICKS_PER_PULSE):
             raise ValueError(
-                "rate must be 14 Hz divided by a whole number, e.g., 7 Hz or 1 Hz, "
+                "rate must be 14 Hz, 7 Hz or 1 Hz, "
                 f"got {self.rate.value} {self.rate.unit}."
             )
         if self.reference is None:
@@ -199,15 +206,38 @@ def resolve_toa_edges(edges: sc.Variable, data: sc.DataArray) -> sc.Variable:
     """Time-of-arrival edges of ``data`` in a unit of time.
 
     Dimensionless edges are in units of the source period, the default of
-    :class:`~ess.livedata.parameter_models.TOAEdges`. They are scaled by the period
-    ``data`` were rebinned to (:data:`SOURCE_PERIOD_COORD`) and returned in ms. Data
-    without that coord, i.e., histogram-mode monitors, whose time axis is set by the
-    device and never rebinned, get one tick. Other edges are returned unchanged.
+    :class:`~ess.livedata.parameter_models.TOAEdges`. For event data they are
+    scaled by the period the events were rebinned to (:data:`SOURCE_PERIOD_COORD`)
+    and returned in ms. Event data without that coord raise ``KeyError``: a step
+    between ``ToNXevent_data`` and the histogram dropped it, and guessing a period
+    would silently cut the time axis. Histograms, i.e., histogram-mode monitors,
+    get one tick: their time axis is set by the device and never rebinned. Other
+    edges are returned unchanged.
     """
     if edges.unit != sc.units.dimensionless:
         return edges
-    period = data.coords.get(SOURCE_PERIOD_COORD, 1 / TICK_FREQUENCY)
+    period = (
+        1 / TICK_FREQUENCY if data.bins is None else data.coords[SOURCE_PERIOD_COORD]
+    )
     return (edges * period).to(unit='ms')
+
+
+def stamped_source_pulses(data: Mapping[str, Any]) -> tuple[float, int] | None:
+    """The source pulse pattern stamped on the event data of one batch.
+
+    ``data`` maps stream names to the preprocessed values of a batch. All event
+    data of a batch carry the same pattern, since one service rebins them. Returns
+    the source period in s and the reference in ns since the epoch, or ``None`` if
+    the batch has no event data.
+    """
+    for value in data.values():
+        coords = getattr(value, 'coords', None)
+        if coords is not None and SOURCE_PERIOD_COORD in coords:
+            return (
+                float(coords[SOURCE_PERIOD_COORD].to(unit='s').value),
+                _ns(coords[SOURCE_PULSE_REFERENCE_COORD] - sc.epoch(unit='ns')),
+            )
+    return None
 
 
 def _ns(duration: sc.Variable) -> int:
@@ -234,6 +264,7 @@ class SourcePulseTracker:
         self._current = SourcePulses() if override is None else override
         self._times: deque[int] = deque(maxlen=EVIDENCE_SPACINGS + 1)
         self._evidence: SourcePulseEvidence | None = None
+        self._unsupported: int | None = None
         self._silence_reported = False
 
     @property
@@ -247,7 +278,8 @@ class SourcePulseTracker:
         Repeated or out-of-order timestamps, as from forwarder heartbeats, are
         ignored. The pattern is derived from the newest :data:`EVIDENCE_SPACINGS`
         spacings, so silence, i.e., no new updates, holds the last pattern through
-        trips and gaps.
+        trips and gaps. A regular pattern at a rate ESS does not operate at (see
+        :data:`SUPPORTED_TICKS_PER_PULSE`) is logged and treated as 14 Hz.
         """
         from ess.reduce.nexus import derive_source_pulse_pattern
 
@@ -265,8 +297,18 @@ class SourcePulseTracker:
                 spacings_ns=np.diff(np.asarray(self._times)).tolist(),
             )
         self._evidence = estimate.evidence
-        pulses = SourcePulses(
-            rate=estimate.pattern.rate, reference=estimate.pattern.reference
+        pattern = estimate.pattern
+        supported = pattern.ticks_per_pulse in SUPPORTED_TICKS_PER_PULSE
+        if not supported and pattern.ticks_per_pulse != self._unsupported:
+            logger.warning(
+                'source_pulses_unsupported_rate',
+                rate_hz=pattern.rate.to(unit='Hz').value,
+            )
+        self._unsupported = None if supported else pattern.ticks_per_pulse
+        pulses = (
+            SourcePulses(rate=pattern.rate, reference=pattern.reference)
+            if supported
+            else SourcePulses()
         )
         if pulses.equivalent(self._current):
             return
@@ -277,7 +319,7 @@ class SourcePulseTracker:
             reference=None
             if self._current.reference is None
             else str(self._current.reference.value),
-            reason=str(estimate.evidence),
+            reason=str(estimate.evidence) if supported else 'unsupported_rate',
         )
 
     def observe_data_time(self, time_ns: int) -> None:

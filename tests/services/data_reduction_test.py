@@ -12,6 +12,7 @@ from streaming_data_types import eventdata_ev44
 from structlog.testing import capture_logs
 
 from ess.livedata.config import instrument_registry, workflow_spec
+from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.job_manager import JobAction, JobCommand
 from ess.livedata.services.data_reduction import make_reduction_service_builder
@@ -146,6 +147,44 @@ def test_dream_powder_reduction_produces_tof_output(
     assert 'tof' in tof_output.coords
     assert tof_output.coords['tof'].unit == 'us'
     assert len(tof_output.coords['tof']) > 0
+
+
+def test_reduction_starts_over_when_the_source_rate_changes() -> None:
+    """A change of the source pulse pattern resets a reduction job.
+
+    The event data carry the pattern they were rebinned to, so results of two
+    patterns cannot be summed. The job has to start over instead of failing on
+    every batch that follows the change.
+    """
+    app = make_reduction_app(instrument='dream')
+    workflow_id, _ = _get_workflow_from_registry('dream', 'powder_reduction')
+    app.publish_config_message(
+        workflow_spec.WorkflowConfig(
+            identifier=workflow_id, job_id=_job_id(first_source_name['dream'])
+        )
+    )
+    app.step()
+    # Powder reduction gates on the detector lookup table.
+    app.publish_lookup_tables()
+    app.step()
+    app.publish_events(size=2000, time=2)
+    app.step()
+    app.publish_events(size=2000, time=3)
+    app.step()
+    at_14_hz = app.sink.messages[-1].value
+    n_messages = len(app.sink.messages)
+
+    stream = instrument_registry['dream'].source_pulse_stream
+    for count in range(EVIDENCE_SPACINGS + 1):
+        app.publish_log_message(source_name=stream, time=4 + count, value=count)
+    app.step()
+    app.publish_events(size=2000, time=20)
+    app.step()
+
+    assert len(app.sink.messages) > n_messages
+    at_1_hz = app.sink.messages[-1].value
+    assert sc.identical(at_1_hz.coords['source_period'], sc.scalar(1.0, unit='s'))
+    assert at_1_hz.coords['start_time'] > at_14_hz.coords['time']
 
 
 @pytest.mark.parametrize(

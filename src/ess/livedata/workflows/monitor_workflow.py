@@ -21,11 +21,7 @@ from ess.reduce.unwrap import GenericUnwrapWorkflow
 from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold, WavelengthMonitor
 from scippnexus import NXmonitor
 
-from ..config.source_pulses import (
-    SOURCE_PERIOD_COORD,
-    SOURCE_PULSE_REFERENCE_COORD,
-    resolve_toa_edges,
-)
+from ..config.source_pulses import resolve_toa_edges
 from ..config.workflow_spec import Temporality
 from ..preprocessors.accumulation_mode import AccumulationMode, Cumulative, Current
 from .geometry_signal import geometry_signal
@@ -269,8 +265,7 @@ def create_monitor_workflow(
         pixellated monitor's move would go undetected. When no geometry is loaded
         (TOA mode without a NeXus file) the coord is absent and the reset is a
         no-op, matching the fact that a move is then undetectable. Pass ``None`` to
-        disable (e.g. reduction-style accumulation across positions). The
-        histogram resets on a change of the source pulse pattern regardless.
+        disable (e.g. reduction-style accumulation across positions).
     """
     from ..preprocessors.accumulators import make_no_copy_accumulator_pair
     from .stream_processor_workflow import StreamProcessorWorkflow
@@ -312,16 +307,8 @@ def create_monitor_workflow(
 
     # Only the histogram is accumulated; the scalar totals are derived from the
     # accumulated histogram per mode during finalize, not accumulated separately.
-    # Histograms of different source pulse patterns cannot be summed either: a new
-    # period changes the TOA axis, a new phase invalidates what was rebinned with
-    # the old one. The coords are stamped by ToNXevent_data, so this is a no-op for
-    # histogram-mode monitors.
     cumulative, window = make_no_copy_accumulator_pair(
-        reset_coords=(
-            *(() if reset_coord is None else (reset_coord,)),
-            SOURCE_PERIOD_COORD,
-            SOURCE_PULSE_REFERENCE_COORD,
-        )
+        reset_coords=() if reset_coord is None else (reset_coord,)
     )
     return StreamProcessorWorkflow(
         workflow,
