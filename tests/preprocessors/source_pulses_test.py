@@ -10,13 +10,13 @@ pulse that arrive during it, with ``event_time_offset`` relative to the tick.
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
 from ess.livedata.config.instrument import Instrument
 from ess.livedata.config.source_pulses import (
     EVIDENCE_SPACINGS,
     SOURCE_PERIOD_COORD,
     SOURCE_PULSE_REFERENCE_COORD,
-    SourcePulses,
     SourcePulseTracker,
 )
 from ess.livedata.core.message import StreamId, StreamKind
@@ -70,7 +70,7 @@ def _instrument(*, downsample: bool) -> Instrument:
 
 
 def _detector_events(
-    source_pulses: SourcePulses, *, group_by_pixel: bool, downsample: bool
+    source_pulses: SourcePulsePattern, *, group_by_pixel: bool, downsample: bool
 ) -> sc.DataArray:
     factory = DetectorPreprocessorFactory(
         instrument=_instrument(downsample=downsample),
@@ -85,7 +85,7 @@ def _detector_events(
     return preprocessor.get()
 
 
-def _monitor_events(source_pulses: SourcePulses) -> sc.DataArray:
+def _monitor_events(source_pulses: SourcePulsePattern) -> sc.DataArray:
     factory = ReductionPreprocessorFactory(
         instrument=_instrument(downsample=False),
         source_pulses=SourcePulseTracker(source_pulses),
@@ -98,7 +98,7 @@ def _monitor_events(source_pulses: SourcePulses) -> sc.DataArray:
     return preprocessor.get()
 
 
-ONE_HZ = SourcePulses(rate=sc.scalar(1.0, unit='Hz'), reference=REFERENCE)
+ONE_HZ = SourcePulsePattern(rate=sc.scalar(1.0, unit='Hz'), reference=REFERENCE)
 
 
 def _expected_etz() -> sc.Variable:
@@ -167,7 +167,7 @@ def test_monitor_events_are_rebinned_to_source_pulses() -> None:
 
 
 def test_default_source_pulses_keep_one_bin_per_tick() -> None:
-    events = _monitor_events(SourcePulses())
+    events = _monitor_events(SourcePulsePattern())
 
     assert events.sizes == {'event_time_zero': PULSES * TICKS_PER_PULSE - 1}
     offset = events.bins.concat().value.coords['event_time_offset']
@@ -196,7 +196,7 @@ def test_monitor_events_carry_the_source_pulse_pattern() -> None:
 
 
 def test_pulse_on_every_tick_has_the_epoch_as_reference() -> None:
-    events = _monitor_events(SourcePulses())
+    events = _monitor_events(SourcePulsePattern())
 
     assert sc.identical(events.coords[SOURCE_PERIOD_COORD], sc.scalar(1 / 14, unit='s'))
     assert sc.identical(
@@ -223,3 +223,28 @@ def test_preprocessor_follows_a_pattern_change() -> None:
 
     assert sc.identical(events.coords['event_time_zero'], _expected_etz())
     assert sc.identical(events.coords[SOURCE_PERIOD_COORD], ONE_HZ.period)
+
+
+def test_offsets_span_a_source_period_beyond_int32() -> None:
+    ticks_per_pulse = 42  # 3 s between pulses, while int32 holds 2.1 s in ns
+    tracker = SourcePulseTracker()
+    for pulse in range(EVIDENCE_SPACINGS + 1):
+        tracker.add_update(_etz_ns(pulse * ticks_per_pulse) + 11)
+    preprocessor = ReductionPreprocessorFactory(
+        instrument=_instrument(downsample=False), source_pulses=tracker
+    ).make_preprocessor(StreamId(kind=StreamKind.MONITOR_EVENTS, name='mon'))
+    pulse = EVIDENCE_SPACINGS * ticks_per_pulse
+    last_tick = ticks_per_pulse - 1
+    for tick in (0, last_tick):
+        preprocessor.add(
+            Timestamp.from_ns(_etz_ns(pulse + tick)),
+            MonitorEvents(time_of_arrival=np.array([1_000_000]), unit='ns'),
+        )
+
+    events = preprocessor.get()
+
+    offset = events.bins.concat().value.coords['event_time_offset']
+    assert events.sizes == {'event_time_zero': 1}
+    assert offset.values.tolist() == pytest.approx(
+        [1e6, 1e6 + last_tick * TICK_NS], abs=1
+    )

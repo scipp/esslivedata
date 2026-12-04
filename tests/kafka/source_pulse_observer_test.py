@@ -4,12 +4,12 @@ from collections.abc import Sequence
 
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 from structlog.testing import capture_logs
 
 from ess.livedata.config.source_pulses import (
     EVIDENCE_SPACINGS,
     SILENCE_TIMEOUT_NS,
-    SourcePulses,
     SourcePulseTracker,
 )
 from ess.livedata.core.message import Message, MessageSource, StreamId, StreamKind
@@ -68,7 +68,7 @@ def test_without_stream_only_forwards(tracker: SourcePulseTracker) -> None:
     )
 
     assert observer.get_messages() == messages
-    assert tracker.current == SourcePulses()
+    assert tracker.current == SourcePulsePattern()
 
 
 def test_event_data_time_detects_silent_timing_stream(
@@ -87,7 +87,7 @@ def test_event_data_time_detects_silent_timing_stream(
 
 
 def test_override_ignores_the_timing_stream() -> None:
-    override = SourcePulses(
+    override = SourcePulsePattern(
         rate=sc.scalar(7.0, unit='Hz'),
         reference=sc.datetime('2026-01-01T00:00:00', unit='ns'),
     )

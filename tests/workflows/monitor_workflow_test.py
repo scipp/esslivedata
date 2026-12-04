@@ -9,8 +9,9 @@ from pathlib import Path
 import h5py
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.config.spectral_coords import (
     SPECTRAL_RANGE_HIGH_COORD,
     SPECTRAL_RANGE_LOW_COORD,
@@ -408,11 +409,11 @@ class TestMonitorWorkflowIntegration:
     @staticmethod
     def _at_source_rate(events: sc.DataArray, rate_hz: float) -> sc.DataArray:
         reference = sc.datetime('2026-11-30T08:00:00', unit='ns')
-        pulses = SourcePulses(
+        pulses = SourcePulsePattern(
             rate=sc.scalar(rate_hz, unit='Hz'),
             reference=reference if rate_hz < 14 else None,
         )
-        return events.assign_coords(pulses.coords)
+        return events.assign_coords(source_pulse_coords(pulses))
 
     def test_default_toa_edges_span_the_source_period_of_the_data(
         self, sample_binned_events
@@ -804,7 +805,6 @@ def _streamed_lut(filename) -> sc.DataArray:
     The file is a stand-in for the streamed producer here: these tests are about
     the monitor workflow consuming a table, not about how it was computed.
     """
-    from ess.reduce.nexus.types import SourcePulsePattern
     from ess.reduce.unwrap.lut import load_lookup_table_from_file
 
     from ess.livedata.workflows.lut_blocks import pack_blocks

@@ -7,10 +7,11 @@ import uuid
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
 from ess.livedata.config.instruments.dream import specs
 from ess.livedata.config.models import PixelWeighting
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.config.workflow_spec import JobId, WorkflowConfig
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.workflows.workflow_factory import SpecHandle
@@ -38,7 +39,7 @@ def _events(source_name: str, size: int) -> sc.DataArray:
         },
     )
     return events.group(detector_number.flatten(to='detector_number')).assign_coords(
-        SourcePulses().coords
+        source_pulse_coords(SourcePulsePattern())
     )
 
 

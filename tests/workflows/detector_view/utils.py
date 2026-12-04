@@ -4,9 +4,10 @@
 
 import numpy as np
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
 from ess.livedata.config.models import PolygonROI, RectangleROI
-from ess.livedata.config.source_pulses import SourcePulses
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.workflows.detector_view.data_source import DetectorNumberSource
 from ess.livedata.workflows.detector_view.factory import DetectorViewFactory
 from ess.livedata.workflows.detector_view.types import (
@@ -65,7 +66,7 @@ def make_fake_nexus_detector_data(
             'detector_number': sc.arange(
                 'detector_number', 1, total_pixels + 1, unit=None
             ),
-            **SourcePulses().coords,
+            **source_pulse_coords(SourcePulsePattern()),
         },
     )
 

@@ -7,20 +7,14 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipp as sc
-from ess.reduce.nexus import GenericNeXusWorkflow
-from ess.reduce.nexus.types import (
-    LoadedNeXusData,
-    NeXusData,
-    SampleRun,
-    SourcePulsePattern,
-)
-from sciline.scheduler import NaiveScheduler
-from scippnexus import NXdetector, NXmonitor
+from ess.reduce.nexus import merge_ticks_to_source_pulses
 from streaming_data_types import eventdata_ev44
 
-from ess.livedata.config.source_pulses import SourcePulses, SourcePulseTracker
+from ess.livedata.config.source_pulses import SourcePulseTracker, source_pulse_coords
 from ess.livedata.core.preprocessor import Accumulator
 from ess.livedata.core.timestamp import Timestamp
+
+_INT32_MAX = np.iinfo(np.int32).max
 
 
 def _require_single_pulse(ev44: eventdata_ev44.EventData) -> None:
@@ -139,17 +133,17 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
 ):
     """Accumulate event messages into the NXevent_data layout.
 
-    Each message becomes one bin along ``event_time_zero`` (ETZ), as
-    ``LoadedNeXusData`` of a file would have it. The result is ``NeXusData``,
-    computed by essreduce's :func:`~ess.reduce.nexus.GenericNeXusWorkflow` from
-    that. At a reduced source rate the workflow merges the bins into source
-    pulses, so ETZ marks source pulses and ``event_time_offset`` spans the full
-    source period.
+    Each message becomes one bin along ``event_time_zero`` (ETZ), as an
+    NXevent_data group of a file has it. At a reduced source rate essreduce's
+    :func:`~ess.reduce.nexus.merge_ticks_to_source_pulses` merges the bins into
+    source pulses, so ETZ marks source pulses and ``event_time_offset`` spans the
+    full source period, as in essreduce's ``NeXusData``.
 
     The pattern is read from ``source_pulses`` on every :meth:`get`, so it may
     change at runtime. The result carries the pattern as scalar coords (see
-    :attr:`SourcePulses.coords`), which resolve time-of-arrival edges given in
-    source periods and reset the jobs when the pattern changes.
+    :func:`~ess.livedata.config.source_pulses.source_pulse_coords`), which resolve
+    time-of-arrival edges given in source periods and reset the jobs when the
+    pattern changes.
 
     Parameters
     ----------
@@ -160,11 +154,6 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
 
     def __init__(self, source_pulses: SourcePulseTracker) -> None:
         self._source_pulses = source_pulses
-        self._pulses: SourcePulses | None = None
-        self._workflow = GenericNeXusWorkflow(
-            run_types=[SampleRun], monitor_types=[NXmonitor]
-        )
-        self._component: type | None = None
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []
         self._epoch = sc.epoch(unit='ns')
@@ -179,10 +168,6 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             raise ValueError(f"Expected unit 'ns', got '{data.unit}'")
         if self._have_event_id is None:
             self._have_event_id = isinstance(data, DetectorEvents)
-            self._component = NXdetector if self._have_event_id else NXmonitor
-            # Keep only the subgraph between the input and the target: building
-            # the task graph of the full workflow costs ~5 ms per get().
-            self._workflow = self._workflow[NeXusData[self._component, SampleRun]]
             self._toa_buf = _ScippBackedBuffer(dtype='int32', unit='ns')
             if self._have_event_id:
                 self._pid_buf = _ScippBackedBuffer(dtype='int32', unit=None)
@@ -214,6 +199,10 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
         toa_var = self._toa_buf.fill_and_slice(
             [d.time_of_arrival for d in self._chunks]
         )
+        pattern = self._source_pulses.current
+        if pattern.period.to(unit='ns').value > _INT32_MAX:
+            # Merging ticks shifts offsets up to the source period, beyond int32.
+            toa_var = toa_var.to(dtype='int64')
         total = toa_var.sizes['event']
 
         events = sc.DataArray(
@@ -238,15 +227,9 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             dims=['event_time_zero'], values=self._timestamps, unit='ns', dtype='int64'
         )
         self.clear()
-        if (pulses := self._source_pulses.current) is not self._pulses:
-            self._pulses = pulses
-            self._workflow[SourcePulsePattern[SampleRun]] = pulses.to_pattern()
-        self._workflow[LoadedNeXusData[self._component, SampleRun]] = binned
-        # Dask's threaded scheduler adds ~2 ms of latency for a graph this small.
-        result = self._workflow.compute(
-            NeXusData[self._component, SampleRun], scheduler=NaiveScheduler()
+        return merge_ticks_to_source_pulses(binned, pattern).assign_coords(
+            source_pulse_coords(pattern)
         )
-        return result.assign_coords(pulses.coords)
 
     def release_buffers(self) -> None:
         """Signal that the result from the last :meth:`get` is no longer in use."""

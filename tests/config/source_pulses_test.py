@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 from structlog.testing import capture_logs
 
 from ess.livedata.config.source_pulses import (
@@ -10,24 +11,26 @@ from ess.livedata.config.source_pulses import (
     RATE_ENV_VAR,
     REFERENCE_ENV_VAR,
     TICK_NS,
-    SourcePulses,
     SourcePulseTracker,
     resolve_toa_edges,
+    same_ticks,
+    source_pulse_coords,
+    source_pulses_from_env,
     stamped_source_pulses,
 )
 
 N = EVIDENCE_SPACINGS
 
 
-def _one_hz(reference: sc.Variable) -> SourcePulses:
-    return SourcePulses(rate=sc.scalar(1.0, unit='Hz'), reference=reference)
+def _one_hz(reference: sc.Variable) -> SourcePulsePattern:
+    return SourcePulsePattern(rate=sc.scalar(1.0, unit='Hz'), reference=reference)
 
 
 def test_unset_environment_is_no_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(RATE_ENV_VAR, raising=False)
     monkeypatch.delenv(REFERENCE_ENV_VAR, raising=False)
 
-    assert SourcePulses.from_env() is None
+    assert source_pulses_from_env() is None
 
 
 def test_reads_rate_and_reference_from_environment(
@@ -36,22 +39,13 @@ def test_reads_rate_and_reference_from_environment(
     monkeypatch.setenv(RATE_ENV_VAR, '1')
     monkeypatch.setenv(REFERENCE_ENV_VAR, '2026-11-30T08:00:00.5')
 
-    source_pulses = SourcePulses.from_env()
+    source_pulses = source_pulses_from_env()
 
     assert source_pulses.ticks_per_pulse == 14
     assert sc.identical(
         source_pulses.reference, sc.datetime('2026-11-30T08:00:00.5', unit='ns')
     )
     assert sc.allclose(source_pulses.period, sc.scalar(1.0, unit='s'))
-
-
-@pytest.mark.parametrize('rate_hz', [14 / 3, 2.0, 0.5, 28.0])
-def test_rate_other_than_14_7_or_1_hz_is_rejected(rate_hz: float) -> None:
-    with pytest.raises(ValueError, match='14 Hz, 7 Hz or 1 Hz'):
-        SourcePulses(
-            rate=sc.scalar(rate_hz, unit='Hz'),
-            reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
-        )
 
 
 @pytest.mark.parametrize(
@@ -72,25 +66,7 @@ def test_malformed_environment_fails(
     monkeypatch.setenv(REFERENCE_ENV_VAR, reference)
 
     with pytest.raises(ValueError, match=RATE_ENV_VAR):
-        SourcePulses.from_env()
-
-
-def test_reference_must_be_a_datetime() -> None:
-    with pytest.raises(ValueError, match='datetime64'):
-        _one_hz(sc.scalar(0, unit='ns'))
-
-
-def test_pattern_matches_essreduce() -> None:
-    source_pulses = SourcePulses(
-        rate=sc.scalar(7.0, unit='Hz'),
-        reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
-    )
-
-    pattern = source_pulses.to_pattern()
-
-    assert pattern.ticks_per_pulse == source_pulses.ticks_per_pulse
-    assert sc.identical(pattern.period, source_pulses.period)
-    assert sc.identical(pattern.reference, source_pulses.reference)
+        source_pulses_from_env()
 
 
 T0 = 1_764_489_600_000_000_000  # 2025-11-30T08:00:00, a whole second
@@ -125,7 +101,9 @@ class TestResolveToaEdges:
     def test_source_periods_scale_with_the_period_of_the_events(self) -> None:
         pulses = _one_hz(sc.datetime('2026-01-01T00:00:00', unit='ns'))
 
-        edges = resolve_toa_edges(self.EDGES, _events().assign_coords(pulses.coords))
+        data = _events().assign_coords(source_pulse_coords(pulses))
+
+        edges = resolve_toa_edges(self.EDGES, data)
 
         expected = sc.linspace('time_of_arrival', 0.0, 1000.0, num=3, unit='ms')
         assert sc.allclose(edges, expected)
@@ -141,15 +119,15 @@ class TestResolveToaEdges:
 
     def test_edges_in_a_unit_of_time_are_kept(self) -> None:
         edges = sc.linspace('time_of_arrival', 0.0, 10.0, num=3, unit='us')
-        data = _events().assign_coords(SourcePulses().coords)
+        data = _events().assign_coords(source_pulse_coords(SourcePulsePattern()))
 
         assert resolve_toa_edges(edges, data) is edges
 
 
-class TestStampedSourcePulses:
+class TestStampedSourcePulsePattern:
     def test_period_and_reference_of_the_event_data(self) -> None:
         reference = sc.datetime('2026-01-01T00:00:00', unit='ns')
-        events = _events().assign_coords(_one_hz(reference).coords)
+        events = _events().assign_coords(source_pulse_coords(_one_hz(reference)))
 
         pulses = stamped_source_pulses({'log': sc.scalar(1.0), 'detector': events})
 
@@ -159,9 +137,11 @@ class TestStampedSourcePulses:
         reference = sc.datetime('2026-01-01T00:00:00', unit='ns')
         shifted = reference + sc.scalar(round(TICK_NS), unit='ns')
 
-        patterns = [SourcePulses(), _one_hz(reference), _one_hz(shifted)]
+        patterns = [SourcePulsePattern(), _one_hz(reference), _one_hz(shifted)]
         stamped = {
-            stamped_source_pulses({'detector': _events().assign_coords(p.coords)})
+            stamped_source_pulses(
+                {'detector': _events().assign_coords(source_pulse_coords(p))}
+            )
             for p in patterns
         }
 
@@ -173,7 +153,7 @@ class TestStampedSourcePulses:
 
 class TestSourcePulseTracker:
     def test_14_hz_before_any_update(self) -> None:
-        assert SourcePulseTracker().current == SourcePulses()
+        assert SourcePulseTracker().current == SourcePulsePattern()
 
     def test_14_hz_until_enough_spacings(self) -> None:
         tracker = SourcePulseTracker()
@@ -240,7 +220,7 @@ class TestSourcePulseTracker:
 
         before = _one_hz(sc.datetime(_ticks(*[14] * N)[-1], unit='ns'))
         assert tracker.current.ticks_per_pulse == 14
-        assert not tracker.current.equivalent(before)
+        assert not same_ticks(tracker.current, before)
 
     def test_ignores_repeated_and_out_of_order_updates(self) -> None:
         tracker = SourcePulseTracker()
@@ -301,29 +281,16 @@ class TestSourcePulseTracker:
         assert logs == []
 
     @pytest.mark.parametrize('ticks', [3, 28, 42])
-    def test_regular_pulses_at_an_unsupported_rate_are_14_hz_with_a_warning(
-        self, ticks: int
-    ) -> None:
+    def test_follows_any_whole_number_of_ticks_per_pulse(self, ticks: int) -> None:
         tracker = SourcePulseTracker()
 
-        with capture_logs() as logs:
-            for t in _ticks(*[ticks] * (N + 3)):
-                tracker.add_update(t)
-
-        assert tracker.current.ticks_per_pulse == 1
-        assert [e['event'] for e in logs] == ['source_pulses_unsupported_rate']
-        assert logs[0]['rate_hz'] == pytest.approx(14 / ticks)
-
-    def test_leaves_an_unsupported_rate_for_a_supported_one(self) -> None:
-        tracker = SourcePulseTracker()
-
-        for t in _ticks(*[3] * N, *[14] * N):
+        for t in _ticks(*[ticks] * N):
             tracker.add_update(t)
 
-        assert tracker.current.ticks_per_pulse == 14
+        assert tracker.current.ticks_per_pulse == ticks
 
     def test_override_ignores_the_stream(self) -> None:
-        override = SourcePulses(
+        override = SourcePulsePattern(
             rate=sc.scalar(7.0, unit='Hz'), reference=sc.datetime(T0, unit='ns')
         )
         tracker = SourcePulseTracker(override)
@@ -334,16 +301,18 @@ class TestSourcePulseTracker:
         assert tracker.current is override
 
 
-def test_equivalent_patterns_put_pulses_on_the_same_ticks() -> None:
+def test_same_ticks() -> None:
     reference = sc.datetime(T0, unit='ns')
     one_second = sc.scalar(1_000_000_000, unit='ns')
+    one_tick = sc.scalar(round(TICK_NS), unit='ns')
     a = _one_hz(reference)
 
-    assert a.equivalent(_one_hz(reference + 3 * one_second))
-    assert not a.equivalent(_one_hz(reference + sc.scalar(round(TICK_NS), unit='ns')))
-    assert not a.equivalent(
-        SourcePulses(rate=sc.scalar(7.0, unit='Hz'), reference=reference)
+    assert same_ticks(a, _one_hz(reference + 3 * one_second))
+    assert not same_ticks(a, _one_hz(reference + one_tick))
+    assert not same_ticks(
+        a, SourcePulsePattern(rate=sc.scalar(7.0, unit='Hz'), reference=reference)
     )
-    assert SourcePulses().equivalent(
-        SourcePulses(rate=sc.scalar(14.0, unit='Hz'), reference=reference)
+    assert same_ticks(
+        SourcePulsePattern(),
+        SourcePulsePattern(rate=sc.scalar(14.0, unit='Hz'), reference=reference),
     )

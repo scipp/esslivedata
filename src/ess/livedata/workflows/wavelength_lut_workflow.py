@@ -64,7 +64,7 @@ from ess.reduce.unwrap.lut import (
 )
 
 from ..config.chopper import delay_setpoint_stream, speed_setpoint_stream
-from ..config.source_pulses import EVIDENCE_SPACINGS, SourcePulses
+from ..config.source_pulses import EVIDENCE_SPACINGS
 from ..config.stream import AxisRange
 from .lut_blocks import Range, one_block, pack_blocks
 from .lut_ranges import (
@@ -470,7 +470,7 @@ def make_monitor_lut(
 
 
 def _build_pipeline(
-    params: WavelengthLutParams, source_pulses: SourcePulses | None
+    params: WavelengthLutParams, source_pulses: SourcePulsePattern | None
 ) -> sciline.Pipeline:
     wf = GenericUnwrapWorkflow(
         run_types=[AnyRun], monitor_types=[], wavelength_from='analytical'
@@ -483,7 +483,7 @@ def _build_pipeline(
     if source_pulses is None:
         wf.insert(source_pulse_pattern_from_log)
     else:
-        wf[SourcePulsePattern[AnyRun]] = source_pulses.to_pattern()
+        wf[SourcePulsePattern[AnyRun]] = source_pulses
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
@@ -522,7 +522,7 @@ def _make_workflow(
 def create_wavelength_lut_workflow(
     *,
     params: WavelengthLutParams,
-    source_pulses: SourcePulses | None,
+    source_pulses: SourcePulsePattern | None,
     setpoint_keys: Mapping[str, ChopperSetpointKeys],
     nexus_filename: str,
     detector_ranges: Sequence[Range],
@@ -576,7 +576,7 @@ def _offset_neutron_source(
 def attach_wavelength_lut_factory(
     handle: SpecHandle,
     *,
-    source_pulses_override: SourcePulses | None,
+    source_pulses_override: SourcePulsePattern | None,
     source_pulse_stream: str | None,
     choppers: Sequence[str],
     nexus_filename: str,
@@ -651,7 +651,7 @@ def attach_wavelength_lut_factory(
         )
         source_pulses = None
     else:
-        source_pulses = source_pulses_override or SourcePulses()
+        source_pulses = source_pulses_override or SourcePulsePattern()
 
     @handle.attach_factory()
     def _factory(params: WavelengthLutParams) -> Workflow:

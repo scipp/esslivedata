@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ess.reduce.nexus.types import SourcePulsePattern
+
     from ess.livedata.workflows.detector_view import (
         LogicalViewConfig as ScilineLogicalViewConfig,
     )
@@ -27,7 +29,7 @@ from .detector_downsampling import (
     is_reachable_resolution,
     resolve_downsampling,
 )
-from .source_pulses import NI_ACQ_START_PV, SourcePulses
+from .source_pulses import NI_ACQ_START_PV, source_pulses_from_env
 from .stream import (
     NO_DEFAULT,
     AxisRange,
@@ -186,8 +188,8 @@ class Instrument:
     #: Fixed source pulse pattern overriding :attr:`source_pulse_stream`, read
     #: from the environment of each process. ``None`` if unset, which leaves the
     #: pattern to the stream. See :mod:`~ess.livedata.config.source_pulses`.
-    source_pulses_override: SourcePulses | None = field(
-        default_factory=SourcePulses.from_env
+    source_pulses_override: SourcePulsePattern | None = field(
+        default_factory=source_pulses_from_env
     )
     workflow_factory: WorkflowFactory = field(default_factory=WorkflowFactory)
     streams: dict[str, Stream] = field(default_factory=dict)

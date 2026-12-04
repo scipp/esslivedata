@@ -23,8 +23,9 @@ import os
 
 import numpy as np
 import scipp as sc
+from ess.reduce.nexus.types import TICK_FREQUENCY, SourcePulsePattern
 
-from ess.livedata.config.source_pulses import TICK_FREQUENCY, TICK_NS, SourcePulses
+from ess.livedata.config.source_pulses import TICK_NS, source_pulses_from_env
 
 FAKE_RATE_ENV_VAR = 'LIVEDATA_FAKE_SOURCE_RATE'
 
@@ -32,20 +33,22 @@ FAKE_RATE_ENV_VAR = 'LIVEDATA_FAKE_SOURCE_RATE'
 TIMING_OFFSET_NS = 11
 
 
-def fake_source_pulses() -> SourcePulses:
+def fake_source_pulses() -> SourcePulsePattern:
     """The pattern of the fake producers.
 
     The services' override if set. Otherwise a rate of :data:`FAKE_RATE_ENV_VAR` Hz
     (default 14), with the pulses on whole source periods since the epoch, e.g. on
     whole seconds at 1 Hz.
     """
-    if (override := SourcePulses.from_env()) is not None:
+    if (override := source_pulses_from_env()) is not None:
         return override
     rate = sc.scalar(
         float(os.environ.get(FAKE_RATE_ENV_VAR, '').strip() or '14'), unit='Hz'
     )
     reduced = (rate < TICK_FREQUENCY).value
-    return SourcePulses(rate=rate, reference=sc.epoch(unit='ns') if reduced else None)
+    return SourcePulsePattern(
+        rate=rate, reference=sc.epoch(unit='ns') if reduced else None
+    )
 
 
 def _ticks_ns(ticks: int) -> int:
@@ -53,7 +56,7 @@ def _ticks_ns(ticks: int) -> int:
     return (2 * ticks * 1_000_000_000 + 14) // 28
 
 
-def _reference_ns(source_pulses: SourcePulses) -> int:
+def _reference_ns(source_pulses: SourcePulsePattern) -> int:
     reference = source_pulses.reference
     return 0 if reference is None else int(reference.value.astype('int64'))
 
@@ -69,7 +72,9 @@ class FakeSourcePulses:
         Random number generator.
     """
 
-    def __init__(self, source_pulses: SourcePulses, rng: np.random.Generator) -> None:
+    def __init__(
+        self, source_pulses: SourcePulsePattern, rng: np.random.Generator
+    ) -> None:
         if source_pulses.ticks_per_pulse == 1:
             raise ValueError("FakeSourcePulses requires a reduced source rate.")
         self._ticks_per_pulse = source_pulses.ticks_per_pulse
@@ -121,7 +126,7 @@ class FakeTimingStream:
         Time of the first update to send, rounded up to a beam pulse.
     """
 
-    def __init__(self, source_pulses: SourcePulses, *, start_ns: int) -> None:
+    def __init__(self, source_pulses: SourcePulsePattern, *, start_ns: int) -> None:
         self._ticks_per_pulse = source_pulses.ticks_per_pulse
         self._reference_ns = _reference_ns(source_pulses)
         period_ns = self._ticks_per_pulse * TICK_NS

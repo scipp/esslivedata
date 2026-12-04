@@ -13,6 +13,7 @@ import pydantic
 import pytest
 import scipp as sc
 import scippnexus as snx
+from ess.reduce.nexus.types import SourcePulsePattern
 from ess.reduce.unwrap.lut import (
     SourceBounds,
     default_parameters,
@@ -24,7 +25,7 @@ from scippneutron.chopper import DiskChopper
 from structlog.testing import capture_logs
 
 from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_stream
-from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS, SourcePulses
+from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS
 from ess.livedata.kafka.scipp_da00_compat import da00_to_scipp, scipp_to_da00
 from ess.livedata.workflows.wavelength_lut_workflow import (
     EMPTY_SOURCE_PULSE_LOG,
@@ -136,11 +137,13 @@ def no_chopper_geometry(tmp_path: Path) -> Path:
     return path
 
 
-def _build_no_chopper_workflow(geom: Path, source_pulses: SourcePulses | None = None):
+def _build_no_chopper_workflow(
+    geom: Path, source_pulses: SourcePulsePattern | None = None
+):
     """Build the LUT workflow against a chopper-free geometry file."""
     wf = create_wavelength_lut_workflow(
         params=_params(),
-        source_pulses=source_pulses or SourcePulses(),
+        source_pulses=source_pulses or SourcePulsePattern(),
         setpoint_keys={},
         nexus_filename=str(geom),
         detector_ranges=DETECTOR_RANGES,
@@ -232,7 +235,7 @@ class TestNoChopperWorkflow:
         params = _params()
         wf = create_wavelength_lut_workflow(
             params=params,
-            source_pulses=SourcePulses(),
+            source_pulses=SourcePulsePattern(),
             setpoint_keys={},
             nexus_filename=str(no_chopper_geometry),
             detector_ranges=DETECTOR_RANGES,
@@ -260,14 +263,14 @@ class TestNoChopperWorkflow:
             table.coords['time_resolution'], params.time_resolution.get()
         )
         assert_allclose(
-            table.coords['pulse_period'].to(unit='s'), SourcePulses().period
+            table.coords['pulse_period'].to(unit='s'), SourcePulsePattern().period
         )
         assert int(table.coords['pulse_stride'].value) == params.pulse.stride
 
     def test_table_spans_the_period_of_a_reduced_source_rate(
         self, no_chopper_geometry: Path
     ) -> None:
-        source_pulses = SourcePulses(
+        source_pulses = SourcePulsePattern(
             rate=sc.scalar(1.0, unit='Hz'),
             reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
         )
@@ -344,7 +347,7 @@ def _run_chopper_workflow(
     keys = {name: make_chopper_setpoint_keys(name) for name in names}
     wf = create_wavelength_lut_workflow(
         params=params or _params(),
-        source_pulses=SourcePulses(),
+        source_pulses=SourcePulsePattern(),
         setpoint_keys=keys,
         nexus_filename=str(geom),
         detector_ranges=DETECTOR_RANGES,

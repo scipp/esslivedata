@@ -3,14 +3,15 @@
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
 from ess.livedata.config.source_pulses import (
     EVIDENCE_SPACINGS,
     RATE_ENV_VAR,
     REFERENCE_ENV_VAR,
     TICK_NS,
-    SourcePulses,
     SourcePulseTracker,
+    same_ticks,
 )
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.to_nxevent_data import MonitorEvents, ToNXevent_data
@@ -21,7 +22,7 @@ from ess.livedata.services.fake_source_pulses import (
     fake_source_pulses,
 )
 
-SOURCE_PULSES = SourcePulses(
+SOURCE_PULSES = SourcePulsePattern(
     rate=sc.scalar(1.0, unit='Hz'),
     reference=sc.datetime('2026-01-01T00:00:00', unit='ns'),
 )
@@ -66,7 +67,7 @@ def test_fake_rate_puts_pulses_on_whole_seconds(
     pulses = fake_source_pulses()
 
     assert pulses.ticks_per_pulse == 14
-    assert pulses.equivalent(SOURCE_PULSES)
+    assert same_ticks(pulses, SOURCE_PULSES)
 
 
 def test_fakes_follow_the_services_override(no_override: pytest.MonkeyPatch) -> None:
@@ -80,7 +81,7 @@ def test_fakes_follow_the_services_override(no_override: pytest.MonkeyPatch) -> 
 def test_no_setting_is_a_pulse_on_every_tick(no_override: pytest.MonkeyPatch) -> None:
     no_override.delenv(FAKE_RATE_ENV_VAR, raising=False)
 
-    assert fake_source_pulses() == SourcePulses()
+    assert fake_source_pulses() == SourcePulsePattern()
 
 
 @pytest.mark.parametrize('rate_hz', [14, 7, 1])
@@ -103,4 +104,4 @@ def test_tracker_derives_the_fake_pattern_from_the_fake_timing_stream(
 
     assert [count for _, count in updates] == list(range(1, len(updates) + 1))
     assert len(updates) == seconds * rate_hz
-    assert tracker.current.equivalent(pulses)
+    assert same_ticks(tracker.current, pulses)

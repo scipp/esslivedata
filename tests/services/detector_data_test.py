@@ -492,11 +492,22 @@ def _publish_timing(app: LivedataApp, times_ns: list[int]) -> None:
     app.service.step()
 
 
-def _publish_1_hz_timing(app: LivedataApp) -> int:
-    """Establish a 1 Hz pattern. Returns the ETZ of its newest pulse."""
-    times_ns = [_START_NS + k * _SECOND_NS for k in range(EVIDENCE_SPACINGS + 1)]
+def _publish_regular_timing(app: LivedataApp, *, ticks_per_pulse: int) -> int:
+    """Establish a pattern with a pulse every ``ticks_per_pulse`` ticks.
+
+    Returns the ETZ of its newest pulse.
+    """
+    times_ns = [
+        _START_NS + round(k * ticks_per_pulse * TICK_NS)
+        for k in range(EVIDENCE_SPACINGS + 1)
+    ]
     _publish_timing(app, times_ns)
     return times_ns[-1]
+
+
+def _publish_1_hz_timing(app: LivedataApp) -> int:
+    """Establish a 1 Hz pattern. Returns the ETZ of its newest pulse."""
+    return _publish_regular_timing(app, ticks_per_pulse=14)
 
 
 def _publish_events_after_pulse(
@@ -570,11 +581,14 @@ class TestTblFollowsTheSourcePulseStream:
         app.service.step()
         return app
 
-    def test_toa_view_spans_the_second_after_a_pulse_at_1_hz(
-        self, app: LivedataApp
+    # 3 s between pulses exceeds the int32 ns that event messages carry offsets in.
+    @pytest.mark.parametrize('ticks_per_pulse', [14, 7, 42], ids=['1Hz', '2Hz', '3s'])
+    def test_toa_view_spans_the_source_period(
+        self, app: LivedataApp, ticks_per_pulse: int
     ) -> None:
-        pulse_ns = _publish_1_hz_timing(app)
-        toa_ns = np.linspace(1e6, 999e6, 400)
+        period_ns = ticks_per_pulse * TICK_NS
+        pulse_ns = _publish_regular_timing(app, ticks_per_pulse=ticks_per_pulse)
+        toa_ns = np.linspace(1e6, period_ns - 1e6, 400)
         _publish_events_after_pulse(
             app, self.SOURCE_NAME, pulse_ns=pulse_ns, toa_ns=toa_ns
         )
@@ -582,7 +596,7 @@ class TestTblFollowsTheSourcePulseStream:
         spectrum = _latest_outputs(app, self.VIEW)['spectrum_view']
         edges = spectrum.coords['time_of_arrival'].to(unit='ms')
         assert sc.identical(edges[0], sc.scalar(0.0, unit='ms'))
-        assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))
+        assert sc.allclose(edges[-1], sc.scalar(period_ns / 1e6, unit='ms'))
         assert spectrum.sum().value == len(toa_ns)
 
     def test_change_of_source_rate_resets_the_job(self, app: LivedataApp) -> None:

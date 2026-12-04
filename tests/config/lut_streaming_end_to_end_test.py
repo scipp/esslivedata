@@ -20,6 +20,7 @@ import sys
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 from structlog.testing import capture_logs
 
 from ess.livedata.config.instrument import Instrument, instrument_registry
@@ -29,8 +30,8 @@ from ess.livedata.config.source_pulses import (
     EVIDENCE_SPACINGS,
     RATE_ENV_VAR,
     REFERENCE_ENV_VAR,
-    SourcePulses,
     SourcePulseTracker,
+    source_pulse_coords,
 )
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.core.context_outputs import ContextOutputExtractor
@@ -1044,7 +1045,7 @@ class TestBifrostQMap:
             event_time_zero=sc.datetimes(
                 dims=['event_time_zero'], values=['2026-11-03T08:00:00'], unit='ns'
             ),
-            **SourcePulses().coords,
+            **source_pulse_coords(SourcePulsePattern()),
         )
         data = JobData(
             start_time=Timestamp.from_ns(0),
