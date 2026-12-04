@@ -64,11 +64,8 @@ def test_spec_scope_bindings_define_gating_set(instrument) -> None:
         for chopper in instrument.choppers
         for stream in (speed_setpoint_stream, delay_setpoint_stream)
     }
-    timing = {instrument.source_pulse_stream}
-    # Every binding gates (ADR 0002). The JobManager satisfies the timing stream
-    # with its default, so only the chopper setpoints hold the job back.
-    assert job.missing_context(set()) == setpoints | timing
-    assert set(job.context_defaults) == timing
+    assert job.missing_context(set()) == setpoints
+    assert job.context_defaults == {}
 
 
 def test_chopper_lut_computes_from_context_and_trigger(instrument) -> None:

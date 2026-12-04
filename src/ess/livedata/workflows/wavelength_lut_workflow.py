@@ -6,8 +6,9 @@ Builds a Sciline pipeline from :func:`ess.reduce.unwrap.GenericUnwrapWorkflow`
 in *analytical* mode (chopper-cascade polygon geometry, no neutron simulation)
 and wraps it as a livedata ``Workflow`` via :class:`StreamProcessorWorkflow`.
 The synthetic ``chopper_cascade`` trigger is a sciline dynamic key consumed by a
-provider that produces ``DiskChoppers``; its value is ignored — only its arrival
-drives a recompute (the trigger is the job's ``allow_bypass`` primary).
+provider that produces ``DiskChoppers``; its arrival drives a recompute (the
+trigger is the job's ``allow_bypass`` primary). Its value is the source period,
+see :func:`pulse_period_of_trigger`.
 
 The pipeline loads static ``NXdisk_chopper`` geometry from the NeXus artifact
 itself — via ``Filename`` and the ``GenericNeXusWorkflow`` chopper providers,
@@ -36,7 +37,6 @@ import sciline
 import scipp as sc
 import scippnexus as snx
 import structlog
-from ess.reduce.nexus import derive_source_pulse_pattern
 from ess.reduce.nexus.types import (
     AnyRun,
     DiskChoppers,
@@ -44,7 +44,6 @@ from ess.reduce.nexus.types import (
     NeutronSourcePosition,
     Position,
     RawChoppers,
-    SourcePulsePattern,
 )
 from ess.reduce.nexus.workflow import to_disk_choppers
 from ess.reduce.unwrap import GenericUnwrapWorkflow
@@ -64,7 +63,6 @@ from ess.reduce.unwrap.lut import (
 )
 
 from ..config.chopper import delay_setpoint_stream, speed_setpoint_stream
-from ..config.source_pulses import EVIDENCE_SPACINGS
 from ..config.stream import AxisRange
 from .lut_blocks import Range, one_block, pack_blocks
 from .lut_ranges import (
@@ -86,7 +84,8 @@ logger = structlog.get_logger(__name__)
 
 #: The chopper-cascade trigger payload as it reaches the workflow: the
 #: cumulative ``ToNXlog`` timeseries for the synthetic ``chopper_cascade``
-#: stream. The value is ignored; only its presence drives recomputation.
+#: stream. Its presence drives recomputation; the newest value is the source
+#: period in s.
 ChopperCascadeTrigger = NewType('ChopperCascadeTrigger', sc.DataArray)
 
 #: Per-component wavelength bands evaluated at exact chopper distances, indexed
@@ -117,35 +116,6 @@ NeutronSourceOffset = NewType('NeutronSourceOffset', sc.Variable)
 #: upstream pipeline consumes (and may unit-convert internally).
 ParamsKey = NewType('ParamsKey', WavelengthLutParams)
 
-SourcePulseLog = NewType('SourcePulseLog', sc.DataArray)
-"""NXlog of the timing PV counting the beam pulses, the instrument's
-``source_pulse_stream``. Bound as context when the instrument has the stream."""
-
-EMPTY_SOURCE_PULSE_LOG = SourcePulseLog(
-    sc.DataArray(
-        sc.zeros(dims=['time'], shape=[0], dtype='int64', unit=None),
-        coords={'time': sc.datetimes(dims=['time'], values=[], unit='ns')},
-    )
-)
-"""Default of the :data:`SourcePulseLog` binding: no updates, i.e., 14 Hz.
-
-Lets the job run on instruments where the stream is configured but nobody
-publishes it."""
-
-
-def source_pulse_pattern_from_log(
-    log: SourcePulseLog,
-) -> SourcePulsePattern[AnyRun]:
-    """The source pulse pattern, derived as the services derive it for event data.
-
-    Like :class:`~ess.livedata.config.source_pulses.SourcePulseTracker`, from the
-    newest :data:`~ess.livedata.config.source_pulses.EVIDENCE_SPACINGS` spacings.
-    """
-    newest = log['time', -(EVIDENCE_SPACINGS + 1) :].coords['time']
-    return derive_source_pulse_pattern(
-        newest.values.view('int64'), min_spacings=EVIDENCE_SPACINGS
-    ).pattern
-
 
 @dataclass(frozen=True)
 class ChopperSetpointKeys:
@@ -175,6 +145,18 @@ def make_chopper_setpoint_keys(chopper: str) -> ChopperSetpointKeys:
 def _latest(container: sc.DataArray) -> sc.Variable:
     """Latest sample of a cumulative NXlog context value."""
     return container['time', -1].data
+
+
+def pulse_period_of_trigger(trigger: ChopperCascadeTrigger) -> PulsePeriod[AnyRun]:
+    """The source period sent with the newest trigger.
+
+    The timeseries service's ``ChopperSynthesizer`` sends the period of the
+    source pulse pattern that the service derives from the timing stream, and a
+    new trigger when the pattern changes. Consumers receive event data rebinned
+    to the same pattern by ``ToNXevent_data``. Replaces essreduce's provider,
+    which takes the period from the pattern in the timing log of the file.
+    """
+    return PulsePeriod[AnyRun](_latest(trigger))
 
 
 def close_non_synced_disk_choppers_and_log(
@@ -469,21 +451,11 @@ def make_monitor_lut(
     )
 
 
-def _build_pipeline(
-    params: WavelengthLutParams, source_pulses: SourcePulsePattern | None
-) -> sciline.Pipeline:
+def _build_pipeline(params: WavelengthLutParams) -> sciline.Pipeline:
     wf = GenericUnwrapWorkflow(
         run_types=[AnyRun], monitor_types=[], wavelength_from='analytical'
     )
-    # The workflow derives PulsePeriod from the pattern. Consumers receive event
-    # data rebinned to the same pattern by ToNXevent_data: a fixed one, or one
-    # derived from the timing stream with the same function as here. Without it,
-    # the workflow would read the pattern from the timing log of the geometry
-    # artifact.
-    if source_pulses is None:
-        wf.insert(source_pulse_pattern_from_log)
-    else:
-        wf[SourcePulsePattern[AnyRun]] = source_pulses
+    wf.insert(pulse_period_of_trigger)
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
@@ -522,7 +494,6 @@ def _make_workflow(
 def create_wavelength_lut_workflow(
     *,
     params: WavelengthLutParams,
-    source_pulses: SourcePulsePattern | None,
     setpoint_keys: Mapping[str, ChopperSetpointKeys],
     nexus_filename: str,
     detector_ranges: Sequence[Range],
@@ -530,11 +501,9 @@ def create_wavelength_lut_workflow(
 ) -> Workflow:
     """Factory for the chopper-equipped wavelength lookup-table workflow.
 
-    ``source_pulses`` is a fixed source pulse pattern, which sets the pulse
-    period of the table. ``None`` derives the pattern from the
-    :data:`SourcePulseLog` context instead. ``setpoint_keys`` maps each chopper
-    name to the context keys its setpoints arrive on; the same keys must back the
-    spec-scope ``ContextBinding``\\ s the instrument declares.
+    ``setpoint_keys`` maps each chopper name to the context keys its setpoints
+    arrive on; the same keys must back the spec-scope ``ContextBinding``\\ s the
+    instrument declares.
     ``nexus_filename`` is the geometry artifact carrying the static
     ``NXdisk_chopper`` groups (slit edges, radius, axle position) and the
     ``NXmoderator`` (the neutron source); the pipeline loads both from it. A
@@ -546,7 +515,7 @@ def create_wavelength_lut_workflow(
     A group with no placeable component produces no table and no output: the
     only consumers are its components, and they bind nothing (ADR 0011).
     """
-    pipeline = _build_pipeline(params, source_pulses)
+    pipeline = _build_pipeline(params)
     pipeline[Filename[AnyRun]] = nexus_filename
     pipeline[NeutronSourceOffset] = params.source.get()
     pipeline.insert(_offset_neutron_source)
@@ -576,8 +545,6 @@ def _offset_neutron_source(
 def attach_wavelength_lut_factory(
     handle: SpecHandle,
     *,
-    source_pulses_override: SourcePulsePattern | None,
-    source_pulse_stream: str | None,
     choppers: Sequence[str],
     nexus_filename: str,
     detectors: Sequence[str],
@@ -591,14 +558,6 @@ def attach_wavelength_lut_factory(
     that has choppers calls this on its registered spec handle. It declares one
     spec-scope ``ContextBinding`` per chopper per setpoint quantity
     (rotation-speed, delay), then attaches the workflow factory.
-
-    The source pulse pattern sets the period of the table. It is
-    ``source_pulses_override`` if given. Otherwise ``source_pulse_stream``, the
-    timing stream, is bound as :data:`SourcePulseLog` and the pattern derived
-    from it. The binding's default is no updates, i.e., 14 Hz, so that the job
-    does not wait for a stream nobody publishes. The timeseries service's
-    ``ChopperSynthesizer`` triggers a recompute when the derived pattern changes.
-    Without either, the source has a pulse on every tick.
 
     The setpoint keys are created once and shared *by reference* between the
     bindings and the ``DiskChoppers`` provider the factory inserts, so each
@@ -643,21 +602,10 @@ def attach_wavelength_lut_factory(
             stream_name=delay_setpoint_stream(chopper), workflow_key=keys.delay
         )
 
-    if source_pulses_override is None and source_pulse_stream is not None:
-        handle.add_context_binding(
-            stream_name=source_pulse_stream,
-            workflow_key=SourcePulseLog,
-            default=EMPTY_SOURCE_PULSE_LOG,
-        )
-        source_pulses = None
-    else:
-        source_pulses = source_pulses_override or SourcePulsePattern()
-
     @handle.attach_factory()
     def _factory(params: WavelengthLutParams) -> Workflow:
         return create_wavelength_lut_workflow(
             params=params,
-            source_pulses=source_pulses,
             setpoint_keys=setpoint_keys,
             nexus_filename=nexus_filename,
             detector_ranges=list(detector_ranges.values()),

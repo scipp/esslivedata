@@ -66,7 +66,7 @@ def test_chopperless_emits_initial_tick_on_first_call_only():
     assert len(first) == 1
     assert first[0].stream == CHOPPER_CASCADE_STREAM
     assert isinstance(first[0].value, LogData)
-    assert first[0].value.value == 1
+    assert first[0].value.value == pytest.approx(1 / 14)
     assert second == []
     assert third == []
 
@@ -330,3 +330,16 @@ def test_change_of_source_pulse_pattern_emits_cascade_tick_once():
 
     assert _stream_names(second) == [CHOPPER_CASCADE_STREAM.name]
     assert third == []
+
+
+def test_cascade_tick_carries_the_source_period_in_seconds():
+    tracker = SourcePulseTracker()
+    src = ChopperSynthesizer(FakeSource([[], []]), source_pulses=tracker)
+    (at_14_hz,) = src.get_messages()
+    for k in range(EVIDENCE_SPACINGS + 1):
+        tracker.add_update(k * 1_000_000_000)
+
+    (at_1_hz,) = src.get_messages()
+
+    assert at_14_hz.value.value == pytest.approx(1 / 14)
+    assert at_1_hz.value.value == pytest.approx(1.0)

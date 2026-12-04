@@ -13,7 +13,6 @@ import pydantic
 import pytest
 import scipp as sc
 import scippnexus as snx
-from ess.reduce.nexus.types import SourcePulsePattern
 from ess.reduce.unwrap.lut import (
     SourceBounds,
     default_parameters,
@@ -25,11 +24,8 @@ from scippneutron.chopper import DiskChopper
 from structlog.testing import capture_logs
 
 from ess.livedata.config.chopper import delay_setpoint_stream, speed_setpoint_stream
-from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS
 from ess.livedata.kafka.scipp_da00_compat import da00_to_scipp, scipp_to_da00
 from ess.livedata.workflows.wavelength_lut_workflow import (
-    EMPTY_SOURCE_PULSE_LOG,
-    SourcePulseLog,
     close_non_synced_disk_choppers_and_log,
     create_wavelength_lut_workflow,
     make_chopper_setpoint_keys,
@@ -51,8 +47,9 @@ def _params() -> WavelengthLutParams:
     return WavelengthLutParams()
 
 
-def _trigger() -> dict[str, sc.DataArray]:
-    return {CHOPPER_CASCADE_SOURCE: sc.DataArray(sc.scalar(1))}
+def _trigger(source_period_s: float = 1 / 14) -> dict[str, sc.DataArray]:
+    """The trigger as the workflow receives it, an NXlog of the source period."""
+    return {CHOPPER_CASCADE_SOURCE: _nxlog(source_period_s, 's')}
 
 
 def _write_translation(group, z: float) -> None:
@@ -137,13 +134,10 @@ def no_chopper_geometry(tmp_path: Path) -> Path:
     return path
 
 
-def _build_no_chopper_workflow(
-    geom: Path, source_pulses: SourcePulsePattern | None = None
-):
+def _build_no_chopper_workflow(geom: Path):
     """Build the LUT workflow against a chopper-free geometry file."""
     wf = create_wavelength_lut_workflow(
         params=_params(),
-        source_pulses=source_pulses or SourcePulsePattern(),
         setpoint_keys={},
         nexus_filename=str(geom),
         detector_ranges=DETECTOR_RANGES,
@@ -235,7 +229,6 @@ class TestNoChopperWorkflow:
         params = _params()
         wf = create_wavelength_lut_workflow(
             params=params,
-            source_pulses=SourcePulsePattern(),
             setpoint_keys={},
             nexus_filename=str(no_chopper_geometry),
             detector_ranges=DETECTOR_RANGES,
@@ -263,19 +256,15 @@ class TestNoChopperWorkflow:
             table.coords['time_resolution'], params.time_resolution.get()
         )
         assert_allclose(
-            table.coords['pulse_period'].to(unit='s'), SourcePulsePattern().period
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1 / 14, unit='s')
         )
         assert int(table.coords['pulse_stride'].value) == params.pulse.stride
 
-    def test_table_spans_the_period_of_a_reduced_source_rate(
+    def test_table_spans_the_source_period_of_the_trigger(
         self, no_chopper_geometry: Path
     ) -> None:
-        source_pulses = SourcePulsePattern(
-            rate=sc.scalar(1.0, unit='Hz'),
-            reference=sc.datetime('2026-11-30T08:00:00', unit='ns'),
-        )
-        wf = _build_no_chopper_workflow(no_chopper_geometry, source_pulses)
-        wf.accumulate(_trigger(), start_time=0, end_time=1)
+        wf = _build_no_chopper_workflow(no_chopper_geometry)
+        wf.accumulate(_trigger(source_period_s=1.0), start_time=0, end_time=1)
         table = wf.finalize()[DETECTOR_LUT_OUTPUT]
 
         assert_allclose(
@@ -286,36 +275,18 @@ class TestNoChopperWorkflow:
             1.0, unit='s'
         )
 
-    @pytest.mark.parametrize(
-        ('spacing_s', 'period_s'), [(1.0, 1.0), (1 / 14, 1 / 14), (None, 1 / 14)]
-    )
-    def test_period_follows_the_timing_stream(
-        self, no_chopper_geometry: Path, spacing_s: float | None, period_s: float
+    def test_new_trigger_rebuilds_the_table_for_its_source_period(
+        self, no_chopper_geometry: Path
     ) -> None:
-        wf = create_wavelength_lut_workflow(
-            params=_params(),
-            source_pulses=None,
-            setpoint_keys={},
-            nexus_filename=str(no_chopper_geometry),
-            detector_ranges=DETECTOR_RANGES,
-            monitor_ranges=[],
-        )
-        wf.add_context_keys({'timing': SourcePulseLog})
-        wf.build()
-        log = EMPTY_SOURCE_PULSE_LOG
-        if spacing_s is not None:
-            spacings = sc.arange('time', float(EVIDENCE_SPACINGS + 1), unit='s')
-            time = sc.datetime('2026-11-30T08:00:00', unit='ns') + (
-                spacings * spacing_s
-            ).to(unit='ns', dtype='int64')
-            log = sc.DataArray(
-                sc.arange('time', len(time), unit=None), coords={'time': time}
-            )
-        wf.accumulate({'timing': log, **_trigger()}, start_time=0, end_time=1)
+        wf = _build_no_chopper_workflow(no_chopper_geometry)
+        wf.accumulate(_trigger(source_period_s=1 / 14), start_time=0, end_time=1)
+        wf.finalize()
+
+        wf.accumulate(_trigger(source_period_s=1.0), start_time=1, end_time=2)
         table = wf.finalize()[DETECTOR_LUT_OUTPUT]
 
         assert_allclose(
-            table.coords['pulse_period'].to(unit='s'), sc.scalar(period_s, unit='s')
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1.0, unit='s')
         )
 
     def test_clear_then_retrigger_produces_fresh_table(
@@ -347,7 +318,6 @@ def _run_chopper_workflow(
     keys = {name: make_chopper_setpoint_keys(name) for name in names}
     wf = create_wavelength_lut_workflow(
         params=params or _params(),
-        source_pulses=SourcePulsePattern(),
         setpoint_keys=keys,
         nexus_filename=str(geom),
         detector_ranges=DETECTOR_RANGES,

@@ -66,8 +66,9 @@ def make_timeseries_service_builder(
         # stay (an upstream cascade-trigger signal may never exist); only which
         # chopper quantities are streamed and how each is treated is provisional.
         # See ChopperSynthesizer for the seam and the sites a change touches.
-        # The observer tracks the source pulse pattern only for the synthesizer,
-        # which triggers a lookup-table recompute when it changes.
+        # This service has no event data to rebin. The observer tracks the source
+        # pulse pattern for the synthesizer, which sends the source period with
+        # each trigger of the lookup table and a new trigger when it changes.
         outer_source_wrapper=lambda src: DeviceSynthesizer(
             ChopperSynthesizer(
                 SourcePulseObserver(

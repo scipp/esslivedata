@@ -69,22 +69,20 @@ def run_lut_job(
     delays: dict[str, float],
     speeds: dict[str, float] | None = None,
     params=None,
-    timing_log: sc.DataArray | None = None,
+    trigger: sc.DataArray | None = None,
 ) -> JobResult:
     """Run the lookup-table job once and return its result.
 
     ``speeds`` overrides individual chopper rotation-speed setpoints; the rest
     run at the source frequency. ``delays`` gives chopper delays in
-    nanoseconds; the rest are zero. ``timing_log`` is the timing stream, if the
-    job binds it, else the job sees the binding's default.
+    nanoseconds; the rest are zero. ``trigger`` is the ``chopper_cascade`` log
+    with the source period as its value, by default that of a 14 Hz source.
     """
     speeds = speeds or {}
     job = create_job(instrument, 'wavelength_lut', CHOPPER_CASCADE_SOURCE, params)
     aux = instrument.bound_context_defaults(
         spec_id(instrument, 'wavelength_lut'), CHOPPER_CASCADE_SOURCE
     )
-    if timing_log is not None:
-        aux[instrument.source_pulse_stream] = timing_log
     for chopper in instrument.choppers:
         aux[speed_setpoint_stream(chopper)] = nxlog(
             speeds.get(chopper, 14.0),
@@ -97,7 +95,9 @@ def run_lut_job(
     data = JobData(
         start_time=Timestamp.from_ns(0),
         end_time=Timestamp.from_ns(1),
-        primary_data={CHOPPER_CASCADE_SOURCE: nxlog(1.0, None)},
+        primary_data={
+            CHOPPER_CASCADE_SOURCE: nxlog(1 / 14, 's') if trigger is None else trigger
+        },
         aux_data=aux,
     )
     reply, result = job.process(data, finalize=True)

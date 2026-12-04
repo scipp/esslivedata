@@ -1051,8 +1051,6 @@ class Instrument:
 
             self._lut_components = attach_wavelength_lut_factory(
                 self._wavelength_lut_handle,
-                source_pulses_override=self.source_pulses_override,
-                source_pulse_stream=self.source_pulse_stream,
                 choppers=self.choppers,
                 nexus_filename=str(get_nexus_geometry_filename(self.name)),
                 detectors=self.detector_names,

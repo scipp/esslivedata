@@ -15,8 +15,6 @@ selection, the reassembly provider, or the gate.
 
 from __future__ import annotations
 
-import sys
-
 import numpy as np
 import pytest
 import scipp as sc
@@ -28,8 +26,6 @@ from ess.livedata.config.instruments import get_config
 from ess.livedata.config.models import ROI, Interval, RectangleROI
 from ess.livedata.config.source_pulses import (
     EVIDENCE_SPACINGS,
-    RATE_ENV_VAR,
-    REFERENCE_ENV_VAR,
     SourcePulseTracker,
     source_pulse_coords,
 )
@@ -38,6 +34,7 @@ from ess.livedata.core.context_outputs import ContextOutputExtractor
 from ess.livedata.core.job import JobData, JobReply, JobResult
 from ess.livedata.core.message import StreamId, StreamKind
 from ess.livedata.core.timestamp import Timestamp
+from ess.livedata.kafka.chopper_synthesizer import ChopperSynthesizer
 from ess.livedata.kafka.message_adapter import FakeKafkaMessage
 from ess.livedata.kafka.routes import RoutingAdapterBuilder
 from ess.livedata.kafka.sink_serializers import make_default_sink_serializer
@@ -54,6 +51,7 @@ from ess.livedata.preprocessors.detector_data import (
     DetectorPreprocessorFactory,
     get_nexus_geometry_filename,
 )
+from ess.livedata.preprocessors.timeseries import LogdataPreprocessorFactory
 from ess.livedata.preprocessors.to_nxevent_data import DetectorEvents, MonitorEvents
 from ess.livedata.workflows.detector_view_specs import CoordinateModeSettings
 from ess.livedata.workflows.lut_blocks import block_ranges, select_block
@@ -1098,37 +1096,6 @@ _ONE_HZ_TICKS_PER_PULSE = 14
 _ONE_HZ_REFERENCE = '2026-11-30T08:00:00'
 
 
-@pytest.fixture(scope='module', params=['timing_stream', 'override'])
-def tbl_1hz(request: pytest.FixtureRequest, tbl: Instrument) -> Instrument:
-    """TBL at a 1 Hz source whose ETZ marks every 14 Hz tick.
-
-    With ``timing_stream`` the services derive the pattern from the timing stream
-    (:func:`_timing_log`). With ``override`` it is set in the environment and the
-    stream is ignored. The override is read when the instrument module is
-    imported, so this imports a second copy of TBL's modules with the environment
-    set. The registry and modules that other tests share are restored afterwards.
-    """
-    if request.param == 'timing_stream':
-        assert tbl.source_pulses_override is None
-        assert tbl.source_pulse_stream is not None
-        return tbl
-    import ess.livedata.config.instruments as instruments_package
-
-    package = f'{instruments_package.__name__}.tbl'
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(RATE_ENV_VAR, '1')
-        mp.setenv(REFERENCE_ENV_VAR, _ONE_HZ_REFERENCE)
-        mp.setattr(instrument_registry, 'data', {})
-        mp.delattr(instruments_package, 'tbl', raising=False)
-        for name in [m for m in sys.modules if m.startswith(package)]:
-            mp.delitem(sys.modules, name)
-        get_config('tbl')
-        instrument = instrument_registry['tbl']
-        instrument.load_factories()
-    assert instrument.source_pulses_override.ticks_per_pulse == _ONE_HZ_TICKS_PER_PULSE
-    return instrument
-
-
 def _timing_log() -> sc.DataArray:
     """The timing stream at 1 Hz, up to the beam pulse of :func:`_reference_ns`.
 
@@ -1146,12 +1113,31 @@ def _timing_log() -> sc.DataArray:
     )
 
 
-def _source_pulses(instrument: Instrument) -> SourcePulseTracker:
-    """The pattern of a service of ``instrument`` that has seen :func:`_timing_log`."""
-    tracker = SourcePulseTracker(instrument.source_pulses_override)
+def _source_pulses() -> SourcePulseTracker:
+    """The pattern of a service that has seen :func:`_timing_log`."""
+    tracker = SourcePulseTracker()
     for time in _timing_log().coords['time'].values.view('int64'):
         tracker.add_update(int(time))
     return tracker
+
+
+class _NoMessages:
+    def get_messages(self) -> list:
+        return []
+
+
+def _trigger_of_timeseries_service(instrument: Instrument) -> sc.DataArray:
+    """The lookup-table trigger of a service that has seen :func:`_timing_log`.
+
+    The first tick of the service's synthesizer, through its preprocessor.
+    """
+    synthesizer = ChopperSynthesizer(_NoMessages(), source_pulses=_source_pulses())
+    (tick,) = synthesizer.get_messages()
+    preprocessor = LogdataPreprocessorFactory(instrument=instrument).make_preprocessor(
+        tick.stream
+    )
+    preprocessor.add(tick.timestamp, tick.value)
+    return preprocessor.get()
 
 
 def _reference_ns() -> int:
@@ -1172,7 +1158,7 @@ def _scenario_b_batch(
     relative to the tick, as the EFU sends them. The preprocessor is the one the
     service builds, after the timing stream of :func:`_timing_log`.
     """
-    source_pulses = _source_pulses(instrument)
+    source_pulses = _source_pulses()
     assert source_pulses.current.ticks_per_pulse == _ONE_HZ_TICKS_PER_PULSE
     factory = (
         DetectorPreprocessorFactory(instrument=instrument, source_pulses=source_pulses)
@@ -1221,7 +1207,6 @@ def _parked_tables(
         params = _params_model(instrument, 'wavelength_lut')(
             source_wavelength_range=SourceWavelengthRange(stop=max_wavelength)
         )
-    timing_log = _timing_log() if instrument.source_pulses_override is None else None
     return _ingest(
         instrument,
         run_lut_job(
@@ -1229,19 +1214,19 @@ def _parked_tables(
             delays={},
             speeds=parked,
             params=params,
-            timing_log=timing_log,
+            trigger=_trigger_of_timeseries_service(instrument),
         ),
     )
 
 
 @pytest.fixture(scope='module')
-def tbl_1hz_tables(tbl_1hz: Instrument) -> dict[str, sc.DataArray]:
-    return _parked_tables(tbl_1hz)
+def tbl_1hz_tables(tbl: Instrument) -> dict[str, sc.DataArray]:
+    return _parked_tables(tbl)
 
 
 @pytest.fixture(scope='module')
-def tbl_1hz_tables_40_angstrom(tbl_1hz: Instrument) -> dict[str, sc.DataArray]:
-    return _parked_tables(tbl_1hz, max_wavelength=40.0)
+def tbl_1hz_tables_40_angstrom(tbl: Instrument) -> dict[str, sc.DataArray]:
+    return _parked_tables(tbl, max_wavelength=40.0)
 
 
 #: Distance readback of every TBL detector, along the beam from the sample.
@@ -1320,22 +1305,22 @@ class TestTblAtReducedSourceRate:
         ],
     )
     def test_toa_view_covers_the_full_source_period(
-        self, tbl_1hz: Instrument, view: str, source_name: str, spectra: list[str]
+        self, tbl: Instrument, view: str, source_name: str, spectra: list[str]
     ) -> None:
-        params = _params_model(tbl_1hz, view)()
+        params = _params_model(tbl, view)()
         assert params.coordinate_mode.mode == 'toa'
         assert params.toa_edges.unit == TOAEdgesUnit.SOURCE_PERIOD
-        detector_number = tbl_1hz.get_detector_number(source_name).values.ravel()
+        detector_number = tbl.get_detector_number(source_name).values.ravel()
         pixel_id = np.resize(detector_number, len(self.TOA_NS)).astype('int32')
         events = _scenario_b_batch(
-            tbl_1hz,
+            tbl,
             StreamId(kind=StreamKind.DETECTOR_EVENTS, name=source_name),
             toa_ns=self.TOA_NS,
             pixel_id=pixel_id,
         )
 
-        job = create_job(tbl_1hz, view, source_name, params)
-        context = tbl_1hz.bound_context_defaults(spec_id(tbl_1hz, view), source_name)
+        job = create_job(tbl, view, source_name, params)
+        context = tbl.bound_context_defaults(spec_id(tbl, view), source_name)
         context[f'{source_name}/z_distance'] = nxlog(_Z_DISTANCE_M, 'm')
         # One rectangle around the whole image, for views that have ROIs.
         for stream in context:
@@ -1365,15 +1350,13 @@ class TestTblAtReducedSourceRate:
         for name in spectra:
             _assert_counts_after_first_tick(result.data[name], self.TOA_NS)
 
-    def test_toa_monitor_covers_the_full_source_period(
-        self, tbl_1hz: Instrument
-    ) -> None:
+    def test_toa_monitor_covers_the_full_source_period(self, tbl: Instrument) -> None:
         events = _scenario_b_batch(
-            tbl_1hz,
+            tbl,
             StreamId(kind=StreamKind.MONITOR_EVENTS, name='beam_monitor_1'),
             toa_ns=self.TOA_NS,
         )
-        job = create_job(tbl_1hz, 'monitor_histogram', 'beam_monitor_1')
+        job = create_job(tbl, 'monitor_histogram', 'beam_monitor_1')
         reply, result = job.process(
             JobData(
                 start_time=Timestamp.from_ns(0),
@@ -1399,7 +1382,7 @@ class TestTblAtReducedSourceRate:
             assert int(table.coords['pulse_stride'].value) == 1
 
     def test_wavelength_view_converts_events_after_the_beam_pulse(
-        self, tbl_1hz: Instrument, tbl_1hz_tables: dict[str, sc.DataArray]
+        self, tbl: Instrument, tbl_1hz_tables: dict[str, sc.DataArray]
     ) -> None:
         """Neutrons of known wavelength convert to it. Neutrons arriving in the
         ticks after the beam tick have too long a flight time for any wavelength
@@ -1408,7 +1391,7 @@ class TestTblAtReducedSourceRate:
         wavelengths = np.repeat([2.5, 5.5, 9.5, 13.5], 10)
         late_ns = np.arange(1, _ONE_HZ_TICKS_PER_PULSE) * _TICK_NS + 20e6
         total, spectrum = _he3_wavelength_spectrum(
-            tbl_1hz,
+            tbl,
             tbl_1hz_tables[DETECTOR_STREAM],
             toa_ns=np.concatenate([_arrival_ns(wavelengths), late_ns]),
             edges=WavelengthEdges(start=1.0, stop=15.0, num_bins=14),
@@ -1426,7 +1409,7 @@ class TestTblAtReducedSourceRate:
     )
     def test_slow_neutrons_get_a_wavelength_only_below_the_maximum(
         self,
-        tbl_1hz: Instrument,
+        tbl: Instrument,
         tables: str,
         expected: list[int],
         request: pytest.FixtureRequest,
@@ -1435,7 +1418,7 @@ class TestTblAtReducedSourceRate:
         default table ends at 15 Å, so they get no wavelength."""
         wavelengths = np.repeat([22.5, 27.5, 32.5], 10)
         total, spectrum = _he3_wavelength_spectrum(
-            tbl_1hz,
+            tbl,
             request.getfixturevalue(tables)[DETECTOR_STREAM],
             toa_ns=_arrival_ns(wavelengths),
             edges=WavelengthEdges(start=20.0, stop=35.0, num_bins=3),
