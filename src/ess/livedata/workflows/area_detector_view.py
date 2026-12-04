@@ -42,6 +42,9 @@ class AreaDetectorView(Workflow):
     Workflow for area detector image visualization.
 
     Accumulates image data and provides cumulative and delta (current) outputs.
+    Frames are summed in double precision and published in single precision, which
+    halves the message size and, unlike 32-bit integers, cannot wrap around in a
+    long accumulation.
     Optionally applies a transform via LogicalView (e.g., for downsampling).
 
     Parameters
@@ -76,9 +79,9 @@ class AreaDetectorView(Workflow):
             raise ValueError("AreaDetectorView expects exactly one detector data item.")
 
         image = next(iter(data.values()))
-        transformed = self._logical_view(image)
+        transformed = self._logical_view(image).astype('float64')
         if self._cumulative is None:
-            self._cumulative = transformed.copy()
+            self._cumulative = transformed
         else:
             try:
                 self._cumulative += transformed
@@ -88,7 +91,7 @@ class AreaDetectorView(Workflow):
                 # fused C++ and raises rather than accumulate onto stale data.
                 # Restart the accumulation and the delta baseline so the view
                 # recovers instead of erroring on every subsequent batch.
-                self._cumulative = transformed.copy()
+                self._cumulative = transformed
                 self._previous = None
                 self._current_start_time = None
 
@@ -128,7 +131,10 @@ class AreaDetectorView(Workflow):
         self._current_start_time = None
         self._current_end_time = None
 
-        return {'cumulative': cumulative, 'current': current}
+        return {
+            'cumulative': cumulative.astype('float32'),
+            'current': current.astype('float32'),
+        }
 
     def clear(self) -> None:
         """Clear all accumulated state."""

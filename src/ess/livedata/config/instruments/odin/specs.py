@@ -105,5 +105,4 @@ orca_view_handle = instrument.register_spec(
     ),
     source_names=['orca'],
     outputs=AreaDetectorViewOutputs,
-    device_outputs=DETECTOR_VIEW_DEVICES,
 )

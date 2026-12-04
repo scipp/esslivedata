@@ -7,9 +7,6 @@ import pytest
 from ess.livedata.config.instrument import instrument_registry
 from ess.livedata.config.instruments import available_instruments, get_config
 
-#: Detectors that publish images (ad00) rather than events have no pixel ids.
-_IMAGE_DETECTORS = {('dummy', 'area_panel')}
-
 
 def _detectors() -> list[tuple[str, str]]:
     params = []
@@ -18,7 +15,6 @@ def _detectors() -> list[tuple[str, str]]:
         params.extend(
             (instrument_name, detector)
             for detector in instrument_registry[instrument_name].detector_names
-            if (instrument_name, detector) not in _IMAGE_DETECTORS
         )
     return params
 

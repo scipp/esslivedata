@@ -36,11 +36,3 @@ devices:
   workflow_id: odin/odin_detector_xy/1
   source_name: timepix3
   output_name: cumulative
-- device_name: orca_counts_total
-  workflow_id: odin/odin_area_detector_orca/1
-  source_name: orca
-  output_name: counts_total_cumulative
-- device_name: orca_image
-  workflow_id: odin/odin_area_detector_orca/1
-  source_name: orca
-  output_name: cumulative
