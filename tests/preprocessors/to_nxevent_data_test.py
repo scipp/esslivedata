@@ -6,7 +6,7 @@ from ess.reduce.nexus.types import SourcePulsePattern
 from scipp.testing import assert_identical
 from streaming_data_types import eventdata_ev44
 
-from ess.livedata.config.source_pulses import SourcePulseTracker, source_pulse_coords
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.to_nxevent_data import (
     DetectorEvents,
@@ -46,7 +46,7 @@ def test_MonitorEvents_from_ev44_raises_with_multi_pulse_message(
 
 
 def test_MonitorEvents_ToNXevent_data() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     to_nx.add(Timestamp.from_ns(0), MonitorEvents(time_of_arrival=[1, 10], unit='ns'))
     to_nx.add(Timestamp.from_ns(1000), MonitorEvents(time_of_arrival=[2], unit='ns'))
     events = to_nx.get()
@@ -81,7 +81,7 @@ def test_MonitorEvents_ToNXevent_data() -> None:
 
 
 def test_DetectorEvents_ToNXevent_data() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     to_nx.add(
         Timestamp.from_ns(0),
         DetectorEvents(time_of_arrival=[1, 10], pixel_id=[2, 1], unit='ns'),
@@ -132,7 +132,7 @@ def test_DetectorEvents_raises_on_array_length_mismatch() -> None:
 
 
 def test_ToNXevent_data_wrong_unit() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     with pytest.raises(ValueError, match="Expected unit 'ns'"):
         to_nx.add(
             Timestamp.from_ns(0), MonitorEvents(time_of_arrival=[1, 2, 3], unit='s')
@@ -140,7 +140,7 @@ def test_ToNXevent_data_wrong_unit() -> None:
 
 
 def test_ToNXevent_data_mixing_event_types() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     to_nx.add(Timestamp.from_ns(0), MonitorEvents(time_of_arrival=[1, 2, 3], unit='ns'))
 
     with pytest.raises(ValueError, match="Inconsistent event_id"):
@@ -151,7 +151,7 @@ def test_ToNXevent_data_mixing_event_types() -> None:
 
 
 def test_ToNXevent_data_mixing_event_types_reversed() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     to_nx.add(
         Timestamp.from_ns(0),
         DetectorEvents(time_of_arrival=[1, 2], pixel_id=[1, 2], unit='ns'),
@@ -164,13 +164,13 @@ def test_ToNXevent_data_mixing_event_types_reversed() -> None:
 
 
 def test_ToNXevent_data_get_raises_if_no_data_was_added() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     with pytest.raises(ValueError, match="No data has been added"):
         to_nx.get()
 
 
 def test_ToNXevent_data_get_works_if_no_data_after_previous_get() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     to_nx.add(
         Timestamp.from_ns(0),
         DetectorEvents(time_of_arrival=[1, 2], pixel_id=[1, 2], unit='ns'),
@@ -184,7 +184,7 @@ def test_ToNXevent_data_get_works_if_no_data_after_previous_get() -> None:
 
 def test_ToNXevent_data_second_cycle_not_corrupted_by_buffer_reuse() -> None:
     """After release, a new add/get cycle must return fresh data, not stale values."""
-    acc = ToNXevent_data(SourcePulseTracker())
+    acc = ToNXevent_data()
 
     acc.add(
         Timestamp.from_ns(0),
@@ -208,7 +208,7 @@ def test_ToNXevent_data_second_cycle_not_corrupted_by_buffer_reuse() -> None:
 
 def test_ToNXevent_data_buffer_grows_across_cycles() -> None:
     """A cycle with more events than the previous must still be correct."""
-    acc = ToNXevent_data(SourcePulseTracker())
+    acc = ToNXevent_data()
 
     acc.add(Timestamp.from_ns(0), MonitorEvents(time_of_arrival=[1, 2], unit='ns'))
     acc.get()
@@ -227,7 +227,7 @@ def test_ToNXevent_data_buffer_grows_across_cycles() -> None:
 
 def test_ToNXevent_data_buffer_shrinks_across_cycles() -> None:
     """A cycle with fewer events than a previous one must not include stale data."""
-    acc = ToNXevent_data(SourcePulseTracker())
+    acc = ToNXevent_data()
 
     acc.add(
         Timestamp.from_ns(0), MonitorEvents(time_of_arrival=[1, 2, 3, 4, 5], unit='ns')
@@ -245,7 +245,7 @@ def test_ToNXevent_data_buffer_shrinks_across_cycles() -> None:
 
 
 def test_ToNXevent_data_get_raises_without_release() -> None:
-    acc = ToNXevent_data(SourcePulseTracker())
+    acc = ToNXevent_data()
     acc.add(Timestamp.from_ns(0), MonitorEvents(time_of_arrival=[1], unit='ns'))
     acc.get()
     # No release_buffers() call
@@ -255,7 +255,7 @@ def test_ToNXevent_data_get_raises_without_release() -> None:
 
 
 def test_ToNXevent_data_empty_chunks() -> None:
-    to_nx = ToNXevent_data(SourcePulseTracker())
+    to_nx = ToNXevent_data()
     to_nx.add(
         Timestamp.from_ns(0), DetectorEvents(time_of_arrival=[], pixel_id=[], unit='ns')
     )

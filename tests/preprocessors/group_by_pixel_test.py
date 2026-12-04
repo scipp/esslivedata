@@ -5,7 +5,6 @@ import pytest
 import scipp as sc
 from ess.reduce.nexus.workflow import assemble_detector_data
 
-from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.group_by_pixel import GroupByPixel
 from ess.livedata.preprocessors.to_nxevent_data import DetectorEvents, ToNXevent_data
@@ -27,7 +26,7 @@ def _make_events(pixel_ids: list[int], toa: list[int]) -> DetectorEvents:
 class TestGroupByPixel:
     def test_get_returns_data_grouped_by_detector_number(self):
         detector_number = _make_detector_number(3)
-        acc = GroupByPixel(ToNXevent_data(SourcePulseTracker()), detector_number)
+        acc = GroupByPixel(ToNXevent_data(), detector_number)
 
         # Events for pixels 1, 2, 3
         events = _make_events(
@@ -50,7 +49,7 @@ class TestGroupByPixel:
 
     def test_multiple_messages_are_accumulated(self):
         detector_number = _make_detector_number(2)
-        acc = GroupByPixel(ToNXevent_data(SourcePulseTracker()), detector_number)
+        acc = GroupByPixel(ToNXevent_data(), detector_number)
 
         acc.add(
             timestamp=Timestamp.from_ns(1000), data=_make_events([1, 2], [100, 200])
@@ -68,7 +67,7 @@ class TestGroupByPixel:
 
     def test_clear_resets_state(self):
         detector_number = _make_detector_number(2)
-        acc = GroupByPixel(ToNXevent_data(SourcePulseTracker()), detector_number)
+        acc = GroupByPixel(ToNXevent_data(), detector_number)
 
         acc.add(
             timestamp=Timestamp.from_ns(1000), data=_make_events([1, 2], [100, 200])
@@ -77,7 +76,7 @@ class TestGroupByPixel:
 
         # After clear, inner accumulator has no data
         # get() on inner ToNXevent_data raises when empty
-        inner_acc = GroupByPixel(ToNXevent_data(SourcePulseTracker()), detector_number)
+        inner_acc = GroupByPixel(ToNXevent_data(), detector_number)
         inner_acc.add(timestamp=Timestamp.from_ns(3000), data=_make_events([1], [500]))
         result = inner_acc.get()
         assert result.bins.size().sum().value == 1
@@ -85,7 +84,7 @@ class TestGroupByPixel:
     def test_get_clears_inner_accumulator(self):
         """ToNXevent_data clears on get(), so subsequent get() without add() fails."""
         detector_number = _make_detector_number(2)
-        acc = GroupByPixel(ToNXevent_data(SourcePulseTracker()), detector_number)
+        acc = GroupByPixel(ToNXevent_data(), detector_number)
 
         acc.add(timestamp=Timestamp.from_ns(1000), data=_make_events([1], [100]))
         acc.get()
@@ -98,7 +97,7 @@ class TestGroupByPixel:
 
     def test_events_have_event_time_offset_coord(self):
         detector_number = _make_detector_number(2)
-        acc = GroupByPixel(ToNXevent_data(SourcePulseTracker()), detector_number)
+        acc = GroupByPixel(ToNXevent_data(), detector_number)
 
         acc.add(
             timestamp=Timestamp.from_ns(1000), data=_make_events([1, 2], [100, 200])
@@ -114,9 +113,7 @@ class TestAssembleDetectorDataFromGroupedEvents:
 
     @pytest.fixture
     def grouped(self) -> sc.DataArray:
-        acc = GroupByPixel(
-            ToNXevent_data(SourcePulseTracker()), _make_detector_number(4)
-        )
+        acc = GroupByPixel(ToNXevent_data(), _make_detector_number(4))
         acc.add(
             timestamp=Timestamp.from_ns(1000),
             data=_make_events([1, 2, 2, 4], [100, 200, 300, 400]),

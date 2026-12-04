@@ -5,7 +5,6 @@ import scipp as sc
 
 from ess.livedata import StreamId, StreamKind
 from ess.livedata.config.instrument import Instrument
-from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.config.stream import F144Stream
 from ess.livedata.preprocessors.data_reduction import ReductionPreprocessorFactory
 from ess.livedata.preprocessors.to_nxlog import ToNXlog
@@ -39,9 +38,7 @@ class TestReductionPreprocessorFactory:
     @pytest.fixture
     def factory(self, instrument_with_logs):
         """Create ReductionPreprocessorFactory instance."""
-        return ReductionPreprocessorFactory(
-            instrument=instrument_with_logs, source_pulses=SourcePulseTracker()
-        )
+        return ReductionPreprocessorFactory(instrument=instrument_with_logs)
 
     def test_make_preprocessor_monitor_counts(self, factory):
         """Test that MONITOR_COUNTS returns Cumulative accumulator."""

@@ -149,11 +149,12 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
     ----------
     source_pulses:
         The service's current source pulse pattern. With a pulse on every tick
-        the bins are left as they are.
+        the bins are left as they are. Without it the source has a pulse on
+        every tick.
     """
 
-    def __init__(self, source_pulses: SourcePulseTracker) -> None:
-        self._source_pulses = source_pulses
+    def __init__(self, source_pulses: SourcePulseTracker | None = None) -> None:
+        self._source_pulses = source_pulses or SourcePulseTracker()
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []
         self._epoch = sc.epoch(unit='ns')

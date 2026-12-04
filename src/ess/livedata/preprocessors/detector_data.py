@@ -26,7 +26,7 @@ def make_detector_event_preprocessor(
     instrument: Instrument,
     name: str,
     *,
-    source_pulses: SourcePulseTracker,
+    source_pulses: SourcePulseTracker | None = None,
     group_by_pixel: bool,
 ) -> Accumulator:
     """Build the preprocessor chain for one detector event stream.
@@ -64,6 +64,7 @@ class DetectorPreprocessorFactory(JobBasedPreprocessorFactoryBase):
         The instrument configuration.
     source_pulses:
         The service's source pulse pattern, which event data are rebinned to.
+        Without it the source has a pulse on every 14 Hz tick.
     group_by_pixel:
         Whether to group detector events by pixel in the preprocessor.
     """
@@ -72,7 +73,7 @@ class DetectorPreprocessorFactory(JobBasedPreprocessorFactoryBase):
         self,
         *,
         instrument: Instrument,
-        source_pulses: SourcePulseTracker,
+        source_pulses: SourcePulseTracker | None = None,
         group_by_pixel: bool = True,
     ) -> None:
         super().__init__(instrument=instrument)

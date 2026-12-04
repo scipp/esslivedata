@@ -21,6 +21,7 @@ class ReductionPreprocessorFactory(JobBasedPreprocessorFactoryBase):
         The instrument configuration.
     source_pulses:
         The service's source pulse pattern, which event data are rebinned to.
+        Without it the source has a pulse on every 14 Hz tick.
     group_by_pixel:
         Whether to group detector events by pixel in the preprocessor.
     """
@@ -29,7 +30,7 @@ class ReductionPreprocessorFactory(JobBasedPreprocessorFactoryBase):
         self,
         *,
         instrument: Instrument,
-        source_pulses: SourcePulseTracker,
+        source_pulses: SourcePulseTracker | None = None,
         group_by_pixel: bool = True,
     ) -> None:
         super().__init__(instrument=instrument)

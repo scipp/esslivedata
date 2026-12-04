@@ -12,7 +12,6 @@ from ess.livedata.config.instruments.nmx.specs import (
     PANEL_IMAGE_RESOLUTION,
     PANEL_RESOLUTION,
 )
-from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.downsample_pixel_ids import DownsamplePixelIds
 from ess.livedata.preprocessors.group_by_pixel import GroupByPixel
@@ -71,16 +70,13 @@ def test_ingest_yields_the_block_sum_of_the_full_resolution_image(
     )
 
     accumulator = DownsamplePixelIds(
-        GroupByPixel(
-            ToNXevent_data(SourcePulseTracker()),
-            downsampling.grid.flatten(to='detector_number'),
-        ),
+        GroupByPixel(ToNXevent_data(), downsampling.grid.flatten(to='detector_number')),
         downsampling,
     )
     accumulator.add(Timestamp.from_ns(0), events)
     reduced = accumulator.get().bins.size()
 
-    reference = GroupByPixel(ToNXevent_data(SourcePulseTracker()), declared)
+    reference = GroupByPixel(ToNXevent_data(), declared)
     reference.add(Timestamp.from_ns(0), events)
     block = PANEL_RESOLUTION // PANEL_IMAGE_RESOLUTION
     expected = (

@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2024 Scipp contributors (https://github.com/scipp)
-from collections.abc import Callable
-from functools import partial
-
 import numpy as np
 import pytest
 import scipp as sc
 from ess.reduce import streaming
 from streaming_data_types import logdata_f144
 
-from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.core.preprocessor import Accumulator
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.accumulators import (
@@ -35,14 +31,12 @@ def test_LogData_from_f144() -> None:
 
 
 @pytest.mark.parametrize(
-    'make_accumulator',
-    [Cumulative, LatestValueAccumulator, partial(ToNXevent_data, SourcePulseTracker())],
-    ids=['Cumulative', 'LatestValueAccumulator', 'ToNXevent_data'],
+    'accumulator_cls', [Cumulative, LatestValueAccumulator, ToNXevent_data]
 )
 def test_accumulator_raises_if_get_before_add(
-    make_accumulator: Callable[[], Accumulator],
+    accumulator_cls: type[Accumulator],
 ) -> None:
-    accumulator = make_accumulator()
+    accumulator = accumulator_cls()
     with pytest.raises(ValueError, match="No data has been added"):
         accumulator.get()
 

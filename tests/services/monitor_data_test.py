@@ -13,8 +13,10 @@ import logging
 import uuid
 
 import pytest
+import scipp as sc
 
 from ess.livedata.config import instrument_registry, workflow_spec
+from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.job_manager import JobAction, JobCommand
 from ess.livedata.core.message import StreamKind
@@ -127,3 +129,33 @@ def test_can_configure_and_stop_monitor_workflow(
     app.publish_monitor_events(size=1000, time=20)
     service.step()
     assert len(_data_messages(sink)) == 3 * n_target
+
+
+def test_toa_histogram_spans_the_source_period_of_the_timing_stream() -> None:
+    instrument = 'loki'
+    app = make_monitor_app(instrument)
+    workflow_id, _ = _get_workflow_from_registry(instrument)
+    app.publish_config_message(
+        workflow_spec.WorkflowConfig(
+            identifier=workflow_id,
+            job_id=_job_id(first_monitor_source_name[instrument]),
+        )
+    )
+    app.service.step()
+    # Updates of the timing stream one second apart: a 1 Hz source.
+    timing_stream = instrument_registry[instrument].source_pulse_stream
+    seconds = range(1000, 1000 + EVIDENCE_SPACINGS + 1)
+    for count, second in enumerate(seconds):
+        app.publish_log_message(source_name=timing_stream, time=second, value=count)
+    app.service.step()
+
+    app.publish_monitor_events(size=2000, time=seconds[-1])
+    app.service.step()
+
+    cumulative = next(
+        m.value
+        for m in _data_messages(app.sink)
+        if json.loads(m.stream.name)['output_name'] == 'cumulative'
+    )
+    edges = cumulative.coords['time_of_arrival'].to(unit='ms')
+    assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))

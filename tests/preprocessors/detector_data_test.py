@@ -8,7 +8,6 @@ from ess.livedata import StreamKind
 from ess.livedata.config import instrument_registry
 from ess.livedata.config.instrument import Instrument
 from ess.livedata.config.instruments import available_instruments, get_config
-from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.config.stream import F144Stream
 from ess.livedata.core.preprocessor import StreamId
 from ess.livedata.core.timestamp import Timestamp
@@ -75,9 +74,7 @@ def test_get_nexus_filename_raises_if_file_missing_in_data_dir(
 @pytest.mark.parametrize('instrument_name', available_instruments())
 def test_factory_can_create_preprocessor(instrument_name: str) -> None:
     instrument = get_instrument(instrument_name)
-    factory = DetectorPreprocessorFactory(
-        instrument=instrument, source_pulses=SourcePulseTracker()
-    )
+    factory = DetectorPreprocessorFactory(instrument=instrument)
     for name in instrument.detector_names:
         # Try to get detector_number to determine if this is an event detector
         try:
@@ -92,9 +89,7 @@ def test_factory_can_create_preprocessor(instrument_name: str) -> None:
 def test_factory_creates_group_by_pixel_for_detector_events() -> None:
     """Test that DetectorPreprocessorFactory creates GroupByPixel for events."""
     instrument = get_instrument('dummy')
-    factory = DetectorPreprocessorFactory(
-        instrument=instrument, source_pulses=SourcePulseTracker()
-    )
+    factory = DetectorPreprocessorFactory(instrument=instrument)
 
     # Create a stream ID for a detector event stream
     detector_stream_id = StreamId(kind=StreamKind.DETECTOR_EVENTS, name='panel_0')
@@ -109,9 +104,7 @@ def test_factory_creates_group_by_pixel_for_detector_events() -> None:
 def test_factory_creates_latest_value_accumulator_for_roi_messages() -> None:
     """Test that DetectorPreprocessorFactory returns LatestValueAccumulator for ROI."""
     instrument = get_instrument('dummy')
-    factory = DetectorPreprocessorFactory(
-        instrument=instrument, source_pulses=SourcePulseTracker()
-    )
+    factory = DetectorPreprocessorFactory(instrument=instrument)
 
     # Create a stream ID for an ROI message
     roi_stream_id = StreamId(
@@ -128,9 +121,7 @@ def test_factory_creates_latest_value_accumulator_for_roi_messages() -> None:
 def test_factory_returns_none_for_unknown_stream_kinds() -> None:
     """Test that DetectorPreprocessorFactory returns None for unknown stream kinds."""
     instrument = get_instrument('dummy')
-    factory = DetectorPreprocessorFactory(
-        instrument=instrument, source_pulses=SourcePulseTracker()
-    )
+    factory = DetectorPreprocessorFactory(instrument=instrument)
 
     config_stream_id = StreamId(kind=StreamKind.LIVEDATA_COMMANDS, name='config')
     preprocessor = factory.make_preprocessor(config_stream_id)
@@ -144,9 +135,7 @@ def test_factory_returns_none_for_unconfigured_detectors() -> None:
     list are gracefully skipped instead of causing a KeyError.
     """
     instrument = get_instrument('dummy')
-    factory = DetectorPreprocessorFactory(
-        instrument=instrument, source_pulses=SourcePulseTracker()
-    )
+    factory = DetectorPreprocessorFactory(instrument=instrument)
 
     # dummy is configured with 'panel_0_detector' but not 'unknown_detector'
     unconfigured_detector = StreamId(
@@ -180,26 +169,20 @@ class TestDetectorPreprocessorFactoryLogStreams:
         return instrument
 
     def test_log_configured_returns_to_nxlog(self, instrument_with_logs):
-        factory = DetectorPreprocessorFactory(
-            instrument=instrument_with_logs, source_pulses=SourcePulseTracker()
-        )
+        factory = DetectorPreprocessorFactory(instrument=instrument_with_logs)
         stream_id = StreamId(kind=StreamKind.LOG, name='position_sensor')
         preprocessor = factory.make_preprocessor(stream_id)
         assert isinstance(preprocessor, ToNXlog)
 
     def test_log_unconfigured_returns_none(self, instrument_with_logs):
-        factory = DetectorPreprocessorFactory(
-            instrument=instrument_with_logs, source_pulses=SourcePulseTracker()
-        )
+        factory = DetectorPreprocessorFactory(instrument=instrument_with_logs)
         stream_id = StreamId(kind=StreamKind.LOG, name='unknown_sensor')
         preprocessor = factory.make_preprocessor(stream_id)
         assert preprocessor is None
 
     def test_log_returns_none_when_no_registry(self):
         instrument = get_instrument('dummy')
-        factory = DetectorPreprocessorFactory(
-            instrument=instrument, source_pulses=SourcePulseTracker()
-        )
+        factory = DetectorPreprocessorFactory(instrument=instrument)
         stream_id = StreamId(kind=StreamKind.LOG, name='some_log')
         preprocessor = factory.make_preprocessor(stream_id)
         assert preprocessor is None
@@ -218,9 +201,7 @@ class TestDownsampledDetector:
             instrument.configure_detector(
                 'det', detector_number=sc.arange('detector_number', 256, unit=None)
             )
-        factory = DetectorPreprocessorFactory(
-            instrument=instrument, source_pulses=SourcePulseTracker()
-        )
+        factory = DetectorPreprocessorFactory(instrument=instrument)
         return factory.make_preprocessor(
             StreamId(kind=StreamKind.DETECTOR_EVENTS, name='det')
         )
@@ -258,9 +239,7 @@ class TestDownsampledDetector:
             'det', resolution=4, source_resolution=256, reconfigurable=True
         )
         factory = DetectorPreprocessorFactory(
-            instrument=instrument,
-            source_pulses=SourcePulseTracker(),
-            group_by_pixel=group_by_pixel,
+            instrument=instrument, group_by_pixel=group_by_pixel
         )
         preprocessor = factory.make_preprocessor(
             StreamId(kind=StreamKind.DETECTOR_EVENTS, name='det')
