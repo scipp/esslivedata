@@ -170,12 +170,18 @@ instrument.add_logical_view(
 instrument.add_logical_view(
     name='he3_detector_view',
     title='He3 Detector',
-    description='Combined view of both detector banks with tube and pixel axes',
+    description=(
+        'Counts per tube and pixel, as seen from the sample. Tubes are drawn '
+        'horizontal with tube 0 at the top and pixel 0 on the right. The geometry '
+        'file draws the tubes vertical; this view assumes the file misses a -90° '
+        'rotation about the beam. Not yet confirmed on the instrument.'
+    ),
     source_names=['he3_bank_0', 'he3_bank_1'],
     wavelength=True,
     transform=get_he3_detector_view,
-    # The geometry file numbers tube 0 at -x, on the right looking downstream.
-    reverse=('tube',),
+    # Tube 0 is at the top and pixel 0 on the right looking downstream, assuming
+    # the geometry file misses a -90 degree rotation (see get_he3_detector_view).
+    reverse=('tube', 'pixel'),
     roi_support=True,
     spectrum_view=SpectrumViewSpec(
         transform=get_he3_spectrum,
