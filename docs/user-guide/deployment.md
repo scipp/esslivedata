@@ -24,6 +24,31 @@ host-mounted directory must be writable by that identity. Deployments without
 outbound network access must pre-populate this cache before starting production
 workflows.
 
+## Reduced Source Rate
+
+At a reduced source rate, e.g. 7 Hz or 1 Hz, `event_time_zero` may still mark every tick of the 14 Hz timing system while only every `14 Hz / rate`-th tick carries a beam pulse. The backend services derive this source pulse pattern at runtime from the timing PV `TD-M:Ctrl-EVR-1:EvtNiAcqStCnt-I`, which counts the pulses sent to the target. It is subscribed as an f144 log stream on instruments that declare it in their stream mapping. Event data are rebinned to the beam pulses before they are processed, the default time-of-arrival histogram spans one source period, and the wavelength lookup table is built for that period. Every job that receives event data starts over when the pattern changes, as on a run transition, since data of two patterns cannot be combined. No restart is needed.
+
+A wrongly reduced rate is worse than 14 Hz, which is what the services did before they knew of reduced rates. The services therefore fall back to 14 Hz whenever the evidence is insufficient or unclear:
+
+- Only the spacings of the newest 11 updates (10 spacings) count. Until a service has seen that many, e.g. if the stream is not published, the rate is 14 Hz. At 1 Hz this takes 10 s.
+- A spacing more than a quarter tick away from a whole number of ticks, or shorter than one tick, contradicts any pattern: 14 Hz, and a `source_pulses_unclear` warning.
+- The number of ticks per pulse is the largest whole number of ticks that all 10 spacings are multiples of. A missing update, e.g. after a beam trip, is a multiple of it and does not change it. A new rate takes effect once 10 consecutive spacings establish it, for example after a change of the source rate.
+- More than half of the spacings must equal that number of ticks. Otherwise the spacings are unclear: 14 Hz, and a `source_pulses_unclear` warning. This also happens for a few pulses while the rate changes.
+- If the stream goes silent, the last pattern holds. After 60 s of event data without an update (measured in `event_time_zero`, not wall clock) the service logs one `source_pulses_stream_silent` warning.
+
+Each change of the pattern is logged as `source_pulses_changed`, with the rate, the reference pulse and the reason. As long as the beam stays on the same ticks the pattern does not change, so a constant rate does not reset jobs.
+
+The lookup table covers wavelengths up to 15 Å by default. At a reduced source rate slower neutrons can reach the detectors, so raise the upper end of its *Source wavelength range* parameter if they matter. The size of the table is proportional to the source period: with the default *Time resolution* of 250 µs it has 4000 time bins at 1 Hz and 40000 at one pulse every 10 s. Coarsen the time resolution for periods of several seconds.
+
+To fix the pattern instead, e.g. for an instrument without the timing stream, set two variables for every backend service of the instrument. They take precedence over the timing stream, which is then ignored:
+
+| Variable | Value |
+|---|---|
+| `LIVEDATA_SOURCE_RATE` | Source pulse rate in Hz, 14 Hz divided by a whole number, e.g. `7` or `1`. Default `14` |
+| `LIVEDATA_SOURCE_PULSE_REFERENCE` | `event_time_zero` of any one beam pulse, as an ISO 8601 UTC date-time, e.g. `2026-11-30T08:00:00.0`. Required if the rate is below 14 Hz |
+
+Services fail at startup if the values are malformed. Changing them requires a restart of the services.
+
 ## Dashboard Authentication
 
 The dashboard supports OAuth login through an OpenID Connect provider such as PING. Without OAuth configured it runs **without any login**, which is intended for local development only. The published image sets `LIVEDATA_REQUIRE_LOGIN=1`, so it refuses to start without OAuth; set it to empty to run that image without login.

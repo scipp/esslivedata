@@ -133,22 +133,7 @@ class TOAHistogramFields(pydantic.BaseModel):
         description="Time of arrival range filter.",
         default=parameter_models.TOARange(),
     )
-    toa_edges: parameter_models.TOAEdges = pydantic.Field(
-        title="Time of Arrival Edges",
-        description=(
-            "Time of arrival (TOA) is the time elapsed since the most recent "
-            "source pulse. These edges define the histogram bins. "
-            "The default range spans one pulse period of the 14 Hz ESS source "
-            f"(0 to {parameter_models.ESS_PULSE_PERIOD_MS} ms); events outside "
-            "the range are excluded from the histogram."
-        ),
-        default=parameter_models.TOAEdges(
-            start=0.0,
-            stop=parameter_models.ESS_PULSE_PERIOD_MS,
-            num_bins=100,
-            unit=parameter_models.TimeUnit.MS,
-        ),
-    )
+    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field()
 
 
 class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):

@@ -10,7 +10,7 @@ tests run both through a real workflow so a rename on either side fails loudly.
 import numpy as np
 import pytest
 import scipp as sc
-from ess.reduce.nexus.types import RawDetector, SampleRun
+from ess.reduce.nexus.types import RawDetector, SampleRun, SourcePulsePattern
 
 from ess.livedata.config.instrument import instrument_registry
 from ess.livedata.config.instruments import get_config
@@ -21,6 +21,7 @@ from ess.livedata.config.instruments.tbl.views import (
     get_multiblade_view,
 )
 from ess.livedata.config.models import PolygonROI, RectangleROI
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.config.workflow_spec import WorkflowId
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.workflows.detector_view.data_source import DetectorNumberSource
@@ -83,7 +84,10 @@ def _make_events(detector_number: sc.Variable, n_per_pixel: int) -> sc.DataArray
             dim='event',
             data=events,
         ),
-        coords={'detector_number': sc.array(dims=['detector_number'], values=ids)},
+        coords={
+            'detector_number': sc.array(dims=['detector_number'], values=ids),
+            **source_pulse_coords(SourcePulsePattern()),
+        },
     )
 
 

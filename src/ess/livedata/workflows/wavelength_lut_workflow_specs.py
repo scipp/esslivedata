@@ -27,16 +27,14 @@ WAVELENGTH_BANDS_OUTPUT = 'chopper_cascade_bands'
 
 
 class Pulse(pydantic.BaseModel):
-    """Source pulse properties.
+    """Pulse stride, the number of source pulses per frame.
 
-    The unit of ``frequency`` is hardcoded to Hz: there is no realistic case
-    where a neutron-source pulse frequency would be expressed in kHz/MHz, so
-    we skip the dropdown and keep the model tight.
+    A stride above one describes pulse-skipping choppers. The source pulse
+    period is not a parameter: it is the source pulse pattern the event data are
+    rebinned to as well, derived from the timing stream or set by
+    :attr:`~ess.livedata.config.instrument.Instrument.source_pulses_override`.
     """
 
-    frequency: float = pydantic.Field(
-        default=14.0, gt=0.0, description="Pulse frequency in Hz."
-    )
     auto_stride: bool = pydantic.Field(
         default=True,
         description=(
@@ -50,10 +48,6 @@ class Pulse(pydantic.BaseModel):
         ge=1,
         description="Pulse stride (used only when auto-detection is disabled).",
     )
-
-    def get_period(self) -> sc.Variable:
-        """Return the pulse period as a scipp scalar."""
-        return sc.scalar(1.0 / self.frequency, unit='s')
 
 
 class DistanceResolution(pydantic.BaseModel):
@@ -78,6 +72,50 @@ class TimeResolution(pydantic.BaseModel):
 
     def get(self) -> sc.Variable:
         return sc.scalar(self.value, unit=self.unit.value)
+
+
+class SourceWavelengthRange(pydantic.BaseModel):
+    """Wavelength range of the source neutrons that the lookup table covers.
+
+    The table models the source pulse as uniform in wavelength over this range
+    and in emission time over ``SOURCE_EMISSION_TIME_MS``.
+    """
+
+    start: float = pydantic.Field(
+        default=0.001,
+        gt=0,
+        description=(
+            "Minimum wavelength in Å. Leave as is: raising it only removes fast "
+            "neutrons from the table."
+        ),
+    )
+    stop: float = pydantic.Field(
+        default=15.0,
+        gt=0,
+        description=(
+            "Maximum wavelength in Å. Slower neutrons get no wavelength. Raise "
+            "it if slower neutrons reach the detectors, e.g., at a reduced "
+            "source rate or with the choppers parked."
+        ),
+    )
+
+    @pydantic.model_validator(mode='after')
+    def _start_below_stop(self) -> SourceWavelengthRange:
+        if self.start >= self.stop:
+            raise ValueError('start must be smaller than stop')
+        return self
+
+    def get(self) -> tuple[sc.Variable, sc.Variable]:
+        return (
+            sc.scalar(self.start, unit='angstrom'),
+            sc.scalar(self.stop, unit='angstrom'),
+        )
+
+
+#: Emission-time range of the source pulse assumed by the lookup table, in ms.
+#: Not a user parameter, since changing it changes the source model; stated in
+#: the description of :class:`SourceWavelengthRange`. Matches essreduce's default.
+SOURCE_EMISSION_TIME_MS = (0.0, 5.0)
 
 
 class SourceOffset(pydantic.BaseModel):
@@ -152,8 +190,8 @@ class WavelengthLutParams(pydantic.BaseModel):
     """User-facing parameters for the wavelength lookup-table workflow."""
 
     pulse: Pulse = pydantic.Field(
-        title='Source pulse',
-        description='Source pulse frequency and stride.',
+        title='Pulse stride',
+        description='Number of source pulses per frame.',
         default_factory=Pulse,
     )
     source: SourceOffset = pydantic.Field(
@@ -170,6 +208,17 @@ class WavelengthLutParams(pydantic.BaseModel):
         title='Time resolution',
         description='Resolution of the event-time-offset axis in the lookup table.',
         default_factory=TimeResolution,
+    )
+    source_wavelength_range: SourceWavelengthRange = pydantic.Field(
+        title='Source wavelength range',
+        description=(
+            'Wavelengths of the source neutrons that the lookup table covers. '
+            'Neutrons outside this range get no wavelength. The table assumes '
+            'neutrons are emitted between '
+            f'{SOURCE_EMISSION_TIME_MS[0]:g} and {SOURCE_EMISSION_TIME_MS[1]:g} ms '
+            'after the source pulse starts.'
+        ),
+        default_factory=SourceWavelengthRange,
     )
     cascade_bands: CascadeBands = pydantic.Field(
         title='Chopper cascade bands',

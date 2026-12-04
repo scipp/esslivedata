@@ -965,3 +965,16 @@ class TestDetectorDownsampling:
         self.configure(instrument)
 
         assert instrument.get_downsampling('det').source_resolution is None
+
+
+def test_source_pulses_override_is_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ess.livedata.config.source_pulses import RATE_ENV_VAR, REFERENCE_ENV_VAR
+
+    monkeypatch.setenv(RATE_ENV_VAR, '1')
+    monkeypatch.setenv(REFERENCE_ENV_VAR, '2026-11-30T08:00:00')
+
+    instrument = Instrument(name='with_source_pulses_override')
+
+    assert instrument.source_pulses_override.ticks_per_pulse == 14

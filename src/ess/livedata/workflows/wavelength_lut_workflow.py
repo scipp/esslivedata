@@ -6,8 +6,9 @@ Builds a Sciline pipeline from :func:`ess.reduce.unwrap.GenericUnwrapWorkflow`
 in *analytical* mode (chopper-cascade polygon geometry, no neutron simulation)
 and wraps it as a livedata ``Workflow`` via :class:`StreamProcessorWorkflow`.
 The synthetic ``chopper_cascade`` trigger is a sciline dynamic key consumed by a
-provider that produces ``DiskChoppers``; its value is ignored — only its arrival
-drives a recompute (the trigger is the job's ``allow_bypass`` primary).
+provider that produces ``DiskChoppers``; its arrival drives a recompute (the
+trigger is the job's ``allow_bypass`` primary). Its value is the source period,
+see :func:`pulse_period_of_trigger`.
 
 The pipeline loads static ``NXdisk_chopper`` geometry from the NeXus artifact
 itself — via ``Filename`` and the ``GenericNeXusWorkflow`` chopper providers,
@@ -53,9 +54,11 @@ from ess.reduce.unwrap.lut import (
     FrameCompatibleDiskChoppers,
     PulsePeriod,
     PulseStride,
+    SourceBounds,
     TimeResolution,
     _estimate_wavelength_by_polygon_centers,
     close_non_synced_disk_choppers,
+    default_parameters,
     make_wavelength_lut_from_polygons,
 )
 
@@ -81,7 +84,8 @@ logger = structlog.get_logger(__name__)
 
 #: The chopper-cascade trigger payload as it reaches the workflow: the
 #: cumulative ``ToNXlog`` timeseries for the synthetic ``chopper_cascade``
-#: stream. The value is ignored; only its presence drives recomputation.
+#: stream. Its presence drives recomputation; the newest value is the source
+#: period in s.
 ChopperCascadeTrigger = NewType('ChopperCascadeTrigger', sc.DataArray)
 
 #: Per-component wavelength bands evaluated at exact chopper distances, indexed
@@ -143,10 +147,22 @@ def _latest(container: sc.DataArray) -> sc.Variable:
     return container['time', -1].data
 
 
+def pulse_period_of_trigger(trigger: ChopperCascadeTrigger) -> PulsePeriod[AnyRun]:
+    """The source period sent with the newest trigger.
+
+    The timeseries service's ``ChopperSynthesizer`` sends the period of the
+    source pulse pattern that the service derives from the timing stream, and a
+    new trigger when the pattern changes. Consumers receive event data rebinned
+    to the same pattern by ``ToNXevent_data``. Replaces essreduce's provider,
+    which takes the period from the pattern in the timing log of the file.
+    """
+    return PulsePeriod[AnyRun](_latest(trigger))
+
+
 def close_non_synced_disk_choppers_and_log(
     choppers: DiskChoppers[AnyRun],
     active: ActiveDiskChoppers[AnyRun],
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
 ) -> FrameCompatibleDiskChoppers[AnyRun]:
     """essreduce's :func:`~ess.reduce.unwrap.lut.close_non_synced_disk_choppers`,
@@ -291,7 +307,7 @@ def build_disk_choppers_provider(
 
 
 def make_wavelength_bands_from_frames(
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
     params: ParamsKey,
@@ -388,7 +404,7 @@ def make_detector_lut(
     ranges: DetectorLtotalRanges,
     distance_resolution: DistanceResolution,
     time_resolution: TimeResolution,
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
 ) -> DetectorLut:
@@ -409,7 +425,7 @@ def make_monitor_lut(
     ranges: MonitorLtotalRanges,
     distance_resolution: DistanceResolution,
     time_resolution: TimeResolution,
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
 ) -> MonitorLut:
@@ -439,13 +455,17 @@ def _build_pipeline(params: WavelengthLutParams) -> sciline.Pipeline:
     wf = GenericUnwrapWorkflow(
         run_types=[AnyRun], monitor_types=[], wavelength_from='analytical'
     )
-    wf[PulsePeriod] = params.pulse.get_period()
+    wf.insert(pulse_period_of_trigger)
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
         wf[PulseStride[AnyRun]] = int(params.pulse.stride)
     wf[DistanceResolution] = params.distance_resolution.get()
     wf[TimeResolution] = params.time_resolution.get()
+    wf[SourceBounds] = SourceBounds(
+        time=default_parameters()[SourceBounds].time,
+        wavelength=params.source_wavelength_range.get(),
+    )
     wf[ParamsKey] = params
     # Per-component diagnostic evaluated at exact chopper distances, sidestepping
     # the table's distance resolution. Reuses the analytical ChopperFrameSequence.
@@ -483,11 +503,12 @@ def create_wavelength_lut_workflow(
 
     ``setpoint_keys`` maps each chopper name to the context keys its setpoints
     arrive on; the same keys must back the spec-scope ``ContextBinding``\\ s the
-    instrument declares. ``nexus_filename`` is the geometry artifact carrying
-    the static ``NXdisk_chopper`` groups (slit edges, radius, axle position)
-    and the ``NXmoderator`` (the neutron source); the pipeline loads both from
-    it. A configured chopper missing from the artifact surfaces as a
-    ``KeyError`` at recompute.
+    instrument declares.
+    ``nexus_filename`` is the geometry artifact carrying the static
+    ``NXdisk_chopper`` groups (slit edges, radius, axle position) and the
+    ``NXmoderator`` (the neutron source); the pipeline loads both from it. A
+    configured chopper missing from the artifact surfaces as a ``KeyError`` at
+    recompute.
 
     ``detector_ranges`` and ``monitor_ranges`` are the flight-path ranges of the
     placeable components in each group; the group's table covers them as blocks.

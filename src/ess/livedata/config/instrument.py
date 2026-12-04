@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ess.reduce.nexus.types import SourcePulsePattern
+
     from ess.livedata.workflows.detector_view import (
         LogicalViewConfig as ScilineLogicalViewConfig,
     )
@@ -27,6 +29,7 @@ from .detector_downsampling import (
     is_reachable_resolution,
     resolve_downsampling,
 )
+from .source_pulses import NI_ACQ_START_PV, source_pulses_from_env
 from .stream import (
     NO_DEFAULT,
     AxisRange,
@@ -182,6 +185,12 @@ class Instrument:
     #: few microseconds at the default. Default 1 us is tight; loosen
     #: per-instrument once real readback noise is measured.
     chopper_delay_atol_ns: float = 1000.0
+    #: Fixed source pulse pattern overriding :attr:`source_pulse_stream`, read
+    #: from the environment of each process. ``None`` if unset, which leaves the
+    #: pattern to the stream. See :mod:`~ess.livedata.config.source_pulses`.
+    source_pulses_override: SourcePulsePattern | None = field(
+        default_factory=source_pulses_from_env
+    )
     workflow_factory: WorkflowFactory = field(default_factory=WorkflowFactory)
     streams: dict[str, Stream] = field(default_factory=dict)
     source_metadata: dict[str, SourceMetadata] = field(default_factory=dict)
@@ -246,6 +255,24 @@ class Instrument:
             for name, stream in self.streams.items()
             if isinstance(stream, F144Stream)
         }
+
+    @property
+    def source_pulse_stream(self) -> str | None:
+        """Name of the timing stream the source pulse pattern is derived from.
+
+        The f144 stream of :data:`~ess.livedata.config.source_pulses.NI_ACQ_START_PV`,
+        ``None`` if the instrument has no such stream. :attr:`source_pulses_override`
+        takes precedence over it. Without either, the source has a pulse on every
+        14 Hz tick.
+        """
+        return next(
+            (
+                name
+                for name, stream in self.f144_streams.items()
+                if stream.source == NI_ACQ_START_PV
+            ),
+            None,
+        )
 
     @property
     def devices(self) -> dict[str, Device]:

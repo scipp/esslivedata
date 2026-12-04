@@ -7,11 +7,13 @@ from typing import NoReturn
 
 from ess.livedata.config import instrument_registry
 from ess.livedata.config.route_derivation import scope_stream_mapping
+from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.core.message_batcher import NaiveMessageBatcher
 from ess.livedata.kafka.chopper_synthesizer import ChopperSynthesizer
 from ess.livedata.kafka.device_synthesizer import DeviceSynthesizer
 from ess.livedata.kafka.routes import RoutingAdapterBuilder
+from ess.livedata.kafka.source_pulse_observer import SourcePulseObserver
 from ess.livedata.kafka.stream_counter import StreamCounter
 from ess.livedata.preprocessors.timeseries import LogdataPreprocessorFactory
 from ess.livedata.service_factory import DataServiceBuilder, DataServiceRunner
@@ -48,6 +50,7 @@ def make_timeseries_service_builder(
     # withhold the last log message, so we use the NaiveMessageBatcher, which emits
     # messages as soon as they arrive.
     devices = instrument_obj.devices
+    source_pulses = SourcePulseTracker(instrument_obj.source_pulses_override)
     return DataServiceBuilder(
         instrument=instrument,
         name=service_name,
@@ -63,11 +66,19 @@ def make_timeseries_service_builder(
         # stay (an upstream cascade-trigger signal may never exist); only which
         # chopper quantities are streamed and how each is treated is provisional.
         # See ChopperSynthesizer for the seam and the sites a change touches.
+        # This service has no event data to rebin. The observer tracks the source
+        # pulse pattern for the synthesizer, which sends the source period with
+        # each trigger of the lookup table and a new trigger when it changes.
         outer_source_wrapper=lambda src: DeviceSynthesizer(
             ChopperSynthesizer(
-                src,
+                SourcePulseObserver(
+                    src,
+                    stream_name=instrument_obj.source_pulse_stream,
+                    tracker=source_pulses,
+                ),
                 chopper_names=instrument_obj.choppers,
                 delay_atol=instrument_obj.chopper_delay_atol_ns,
+                source_pulses=source_pulses,
             ),
             devices=devices,
         ),

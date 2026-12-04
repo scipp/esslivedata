@@ -8,6 +8,7 @@ import re
 import scipp as sc
 
 from ..config.instrument import Instrument
+from ..config.source_pulses import SourcePulseTracker
 from ..core.message import StreamId, StreamKind
 from ..core.preprocessor import Accumulator, JobBasedPreprocessorFactoryBase
 from .accumulators import Cumulative, LatestValueAccumulator
@@ -22,7 +23,11 @@ _GEOMETRY_RELEASE_URL = (
 
 
 def make_detector_event_preprocessor(
-    instrument: Instrument, name: str, *, group_by_pixel: bool
+    instrument: Instrument,
+    name: str,
+    *,
+    source_pulses: SourcePulseTracker | None = None,
+    group_by_pixel: bool,
 ) -> Accumulator:
     """Build the preprocessor chain for one detector event stream.
 
@@ -33,11 +38,12 @@ def make_detector_event_preprocessor(
     remapped onto the coarse grid first, so grouping sees only that grid and
     the full-resolution one is never materialized.
     """
-    inner: Accumulator
-    if group_by_pixel:
-        inner = GroupByPixel(ToNXevent_data(), instrument.get_detector_number(name))
-    else:
-        inner = ToNXevent_data()
+    events = ToNXevent_data(source_pulses)
+    inner: Accumulator = (
+        GroupByPixel(events, instrument.get_detector_number(name))
+        if group_by_pixel
+        else events
+    )
     downsampling = instrument.get_downsampling(name)
     if downsampling is None:
         return inner
@@ -56,10 +62,22 @@ class DetectorPreprocessorFactory(JobBasedPreprocessorFactoryBase):
     ----------
     instrument:
         The instrument configuration.
+    source_pulses:
+        The service's source pulse pattern, which event data are rebinned to.
+        Without it the source has a pulse on every 14 Hz tick.
+    group_by_pixel:
+        Whether to group detector events by pixel in the preprocessor.
     """
 
-    def __init__(self, *, instrument: Instrument, group_by_pixel: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        instrument: Instrument,
+        source_pulses: SourcePulseTracker | None = None,
+        group_by_pixel: bool = True,
+    ) -> None:
         super().__init__(instrument=instrument)
+        self._source_pulses = source_pulses
         self._group_by_pixel = group_by_pixel
 
     def make_preprocessor(self, key: StreamId) -> Accumulator | None:
@@ -69,7 +87,10 @@ class DetectorPreprocessorFactory(JobBasedPreprocessorFactoryBase):
                 if key.name not in self._instrument.detector_names:
                     return None
                 return make_detector_event_preprocessor(
-                    self._instrument, key.name, group_by_pixel=self._group_by_pixel
+                    self._instrument,
+                    key.name,
+                    source_pulses=self._source_pulses,
+                    group_by_pixel=self._group_by_pixel,
                 )
             case StreamKind.AREA_DETECTOR:
                 return Cumulative(clear_on_get=True)

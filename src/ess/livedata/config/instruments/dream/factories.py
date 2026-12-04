@@ -9,6 +9,7 @@ from typing import NewType
 import scipp as sc
 
 from ess.livedata.config import Instrument
+from ess.livedata.config.source_pulses import resolve_toa_edges
 
 from . import specs
 from .specs import PowderWorkflowParams
@@ -97,13 +98,12 @@ def setup_factories(instrument: Instrument) -> None:
 
     def _total_counts(data: RawDetector[SampleRun]) -> TotalCounts:
         """Dummy provider for some plottable result of total counts."""
+        # One source period, as stamped on the data by the preprocessor.
+        edges = resolve_toa_edges(
+            sc.linspace('event_time_offset', 0.0, 1.0, num=1000), data
+        )
         return TotalCounts(
-            data.nanhist(
-                event_time_offset=sc.linspace(
-                    'event_time_offset', 0, 71_000_000, num=1000, unit='ns'
-                ),
-                dim=data.dims,
-            )
+            data.nanhist(event_time_offset=edges.to(unit='ns'), dim=data.dims)
         )
 
     def _fake_proton_charge(

@@ -20,13 +20,18 @@ detector numbers in the same order, and raises otherwise.
 
 This is a temporary measure until ``ess.reduce`` is updated upstream.
 
-Whatever replaces it must keep top-level coords: the upstream implementation
-rebuilds the array and drops them, whereas this one passes them through, and
-``DownsamplePixelIds`` relies on that to carry ``SOURCE_RESOLUTION`` to the
-cumulative accumulator's reset. Unlike ``DETECTOR_TRANSFORM``, which the
-workflow re-stamps from a static pipeline value, the source resolution is only
-known to the preprocessor and has nowhere else to come from.
-``tests/services/detector_data_test.py`` covers the resulting reset end to end.
+Whatever replaces it must keep top-level scalar coords: the upstream
+implementation rebuilds the array and drops them, whereas this one passes them
+through when grouping as well as when skipping it. ``GroupByPixel`` groups with
+this function too. The preprocessors rely on that to carry ``SOURCE_RESOLUTION``
+and the source pulse pattern (``SOURCE_PERIOD_COORD``,
+``SOURCE_PULSE_REFERENCE_COORD``) to the jobs. Cumulative outputs reset when the
+source resolution changes, jobs reset when the pattern changes, and
+time-of-arrival edges given in source periods are resolved with the period.
+Unlike ``DETECTOR_TRANSFORM``, which the workflow re-stamps from a static pipeline
+value, these are only known to the preprocessor and have nowhere else to come
+from. ``tests/services/detector_data_test.py`` covers the resulting resets end to
+end.
 """
 
 import ess.reduce.nexus._nexus_loader as _nexus_loader
@@ -36,9 +41,13 @@ import scipp as sc
 _original_group_event_data = _nexus_loader.group_event_data
 
 
-def _idempotent_group_event_data(
+def group_event_data(
     *, event_data: sc.DataArray, detector_number: sc.Variable
 ) -> sc.DataArray:
+    """Group events by detector number, keeping top-level scalar coords.
+
+    Grouped input is only folded to the shape of ``detector_number``.
+    """
     if 'detector_number' in event_data.coords:
         # Already grouped — data has a detector_number coordinate from a
         # previous group_event_data call. Re-fold to target shape if needed
@@ -54,9 +63,12 @@ def _idempotent_group_event_data(
         if event_data.sizes != detector_number.sizes:
             return event_data.fold(dim='detector_number', sizes=detector_number.sizes)
         return event_data
-    return _original_group_event_data(
+    grouped = _original_group_event_data(
         event_data=event_data, detector_number=detector_number
+    )
+    return grouped.assign_coords(
+        {name: coord for name, coord in event_data.coords.items() if coord.ndim == 0}
     )
 
 
-_nexus_loader.group_event_data = _idempotent_group_event_data
+_nexus_loader.group_event_data = group_event_data

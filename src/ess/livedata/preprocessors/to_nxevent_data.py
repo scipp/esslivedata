@@ -7,10 +7,14 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipp as sc
+from ess.reduce.nexus import merge_ticks_to_source_pulses
 from streaming_data_types import eventdata_ev44
 
+from ess.livedata.config.source_pulses import SourcePulseTracker, source_pulse_coords
 from ess.livedata.core.preprocessor import Accumulator
 from ess.livedata.core.timestamp import Timestamp
+
+_INT32_MAX = np.iinfo(np.int32).max
 
 
 def _require_single_pulse(ev44: eventdata_ev44.EventData) -> None:
@@ -127,7 +131,30 @@ class _WeightsBuffer:
 class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
     Accumulator[Events, sc.DataArray]
 ):
-    def __init__(self):
+    """Accumulate event messages into the NXevent_data layout.
+
+    Each message becomes one bin along ``event_time_zero`` (ETZ), as an
+    NXevent_data group of a file has it. At a reduced source rate essreduce's
+    :func:`~ess.reduce.nexus.merge_ticks_to_source_pulses` merges the bins into
+    source pulses, so ETZ marks source pulses and ``event_time_offset`` spans the
+    full source period, as in essreduce's ``NeXusData``.
+
+    The pattern is read from ``source_pulses`` on every :meth:`get`, so it may
+    change at runtime. The result carries the pattern as scalar coords (see
+    :func:`~ess.livedata.config.source_pulses.source_pulse_coords`), which resolve
+    time-of-arrival edges given in source periods and reset the jobs when the
+    pattern changes.
+
+    Parameters
+    ----------
+    source_pulses:
+        The service's current source pulse pattern. With a pulse on every tick
+        the bins are left as they are. Without it the source has a pulse on
+        every tick.
+    """
+
+    def __init__(self, source_pulses: SourcePulseTracker | None = None) -> None:
+        self._source_pulses = source_pulses or SourcePulseTracker()
         self._chunks: list[Events] = []
         self._timestamps: list[int] = []
         self._epoch = sc.epoch(unit='ns')
@@ -173,6 +200,10 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
         toa_var = self._toa_buf.fill_and_slice(
             [d.time_of_arrival for d in self._chunks]
         )
+        pattern = self._source_pulses.current
+        if pattern.period.to(unit='ns').value > _INT32_MAX:
+            # Merging ticks shifts offsets up to the source period, beyond int32.
+            toa_var = toa_var.to(dtype='int64')
         total = toa_var.sizes['event']
 
         events = sc.DataArray(
@@ -197,7 +228,9 @@ class ToNXevent_data[Events: (DetectorEvents, MonitorEvents)](
             dims=['event_time_zero'], values=self._timestamps, unit='ns', dtype='int64'
         )
         self.clear()
-        return binned
+        return merge_ticks_to_source_pulses(binned, pattern).assign_coords(
+            source_pulse_coords(pattern)
+        )
 
     def release_buffers(self) -> None:
         """Signal that the result from the last :meth:`get` is no longer in use."""

@@ -14,6 +14,8 @@ import pytest
 import scipp as sc
 import scippnexus as snx
 from ess.reduce.unwrap.lut import (
+    SourceBounds,
+    default_parameters,
     get_active_choppers,
     guess_pulse_stride_from_choppers,
 )
@@ -31,10 +33,12 @@ from ess.livedata.workflows.wavelength_lut_workflow import (
 from ess.livedata.workflows.wavelength_lut_workflow_specs import (
     CHOPPER_CASCADE_SOURCE,
     DETECTOR_LUT_OUTPUT,
+    SOURCE_EMISSION_TIME_MS,
     WAVELENGTH_BANDS_OUTPUT,
     CascadeBands,
     Pulse,
     SourceOffset,
+    SourceWavelengthRange,
     WavelengthLutParams,
 )
 
@@ -43,8 +47,9 @@ def _params() -> WavelengthLutParams:
     return WavelengthLutParams()
 
 
-def _trigger() -> dict[str, sc.DataArray]:
-    return {CHOPPER_CASCADE_SOURCE: sc.DataArray(sc.scalar(1))}
+def _trigger(source_period_s: float = 1 / 14) -> dict[str, sc.DataArray]:
+    """The trigger as the workflow receives it, an NXlog of the source period."""
+    return {CHOPPER_CASCADE_SOURCE: _nxlog(source_period_s, 's')}
 
 
 def _write_translation(group, z: float) -> None:
@@ -183,6 +188,29 @@ class TestSourceOffset:
         assert SourceOffset(offset=-3.0).get().fields.z.value == -3.0
 
 
+class TestSourceWavelengthRange:
+    def test_defaults_match_essreduce(self) -> None:
+        bounds = default_parameters()[SourceBounds]
+        start, stop = SourceWavelengthRange().get()
+        assert_identical(start, bounds.wavelength[0].to(unit='angstrom'))
+        assert_identical(stop, bounds.wavelength[1].to(unit='angstrom'))
+
+    def test_stated_emission_time_matches_essreduce(self) -> None:
+        bounds = default_parameters()[SourceBounds]
+        assert tuple(t.to(unit='ms').value for t in bounds.time) == (
+            SOURCE_EMISSION_TIME_MS
+        )
+
+    @pytest.mark.parametrize(('start', 'stop'), [(15.0, 15.0), (20.0, 15.0)])
+    def test_rejects_start_not_below_stop(self, start: float, stop: float) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            SourceWavelengthRange(start=start, stop=stop)
+
+    def test_rejects_non_positive_start(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            SourceWavelengthRange(start=0.0)
+
+
 class TestNoChopperWorkflow:
     def test_produces_table_with_expected_dims(self, lut: sc.DataArray) -> None:
         assert lut.dims == ('distance', 'event_time_offset')
@@ -228,9 +256,38 @@ class TestNoChopperWorkflow:
             table.coords['time_resolution'], params.time_resolution.get()
         )
         assert_allclose(
-            table.coords['pulse_period'].to(unit='s'), params.pulse.get_period()
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1 / 14, unit='s')
         )
         assert int(table.coords['pulse_stride'].value) == params.pulse.stride
+
+    def test_table_spans_the_source_period_of_the_trigger(
+        self, no_chopper_geometry: Path
+    ) -> None:
+        wf = _build_no_chopper_workflow(no_chopper_geometry)
+        wf.accumulate(_trigger(source_period_s=1.0), start_time=0, end_time=1)
+        table = wf.finalize()[DETECTOR_LUT_OUTPUT]
+
+        assert_allclose(
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1.0, unit='s')
+        )
+        assert int(table.coords['pulse_stride'].value) == 1
+        assert table.coords['event_time_offset'][-1].to(unit='s') >= sc.scalar(
+            1.0, unit='s'
+        )
+
+    def test_new_trigger_rebuilds_the_table_for_its_source_period(
+        self, no_chopper_geometry: Path
+    ) -> None:
+        wf = _build_no_chopper_workflow(no_chopper_geometry)
+        wf.accumulate(_trigger(source_period_s=1 / 14), start_time=0, end_time=1)
+        wf.finalize()
+
+        wf.accumulate(_trigger(source_period_s=1.0), start_time=1, end_time=2)
+        table = wf.finalize()[DETECTOR_LUT_OUTPUT]
+
+        assert_allclose(
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1.0, unit='s')
+        )
 
     def test_clear_then_retrigger_produces_fresh_table(
         self, no_chopper_geometry: Path

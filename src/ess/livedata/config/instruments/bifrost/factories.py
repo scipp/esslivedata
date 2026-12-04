@@ -53,6 +53,7 @@ def setup_factories(instrument: Instrument) -> None:
         SampleRun,
     )
     from ess.reduce.uncertainty import UncertaintyBroadcastMode
+    from ess.reduce.unwrap import PulsePeriod
     from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold
     from ess.spectroscopy.types import (
         ElasticMonitor,
@@ -62,6 +63,7 @@ def setup_factories(instrument: Instrument) -> None:
     )
     from scippnexus import NXdetector
 
+    from ess.livedata.config.source_pulses import SOURCE_PERIOD_COORD
     from ess.livedata.preprocessors.accumulation_mode import Cumulative, Current
     from ess.livedata.preprocessors.accumulators import make_no_copy_accumulator_pair
     from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
@@ -105,6 +107,11 @@ def setup_factories(instrument: Instrument) -> None:
             ),
         )
 
+    def _pulse_period_of_events(
+        events: NeXusData[NXdetector, SampleRun],
+    ) -> PulsePeriod[SampleRun]:
+        return PulsePeriod[SampleRun](events.coords[SOURCE_PERIOD_COORD])
+
     # Q-map workflow factories
     @cache
     def _init_q_cut_workflow() -> sciline.Pipeline:
@@ -118,6 +125,9 @@ def setup_factories(instrument: Instrument) -> None:
         workflow = BifrostQCutWorkflow()
         workflow[Filename[SampleRun]] = str(get_nexus_geometry_filename('bifrost'))
         workflow.insert(detector_lookup_table)
+        # BifrostQCutWorkflow derives PulsePeriod from the source pulse pattern in
+        # the file. The events carry the period they were rebinned to.
+        workflow.insert(_pulse_period_of_events)
         # BifrostQCutWorkflow looks up the detector threshold under the hardcoded
         # key 'detector' (NeXusDetectorName('detector')).
         workflow[LookupTableRelativeErrorThreshold] = {'detector': float('inf')}
