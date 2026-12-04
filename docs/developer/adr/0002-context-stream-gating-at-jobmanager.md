@@ -53,7 +53,8 @@ Gate at `JobManager`, not at the workflow execution unit.
 
 `Job` carries `gating_streams: set[str]` — the wire stream names whose values the
 workflow needs before it can run. `Job.missing_context(available)` returns the
-gating streams not present in `available`. The set is populated at
+gating streams not present in `available` (replaced by a `JobManager` check that
+also honours binding defaults, see amendment 2026-12-04). The set is populated at
 `JobFactory.create` from the `ContextBinding` declarations that resolve for the
 specific `(spec, source)` (ADR 0003), and from the offered and motor streams its built
 graph asks for.
@@ -68,7 +69,8 @@ The preprocessor's **context cache** is the single source of truth for which
 context streams have a value. `JobManager` holds a `context_reader` onto it; each
 tick, `_open_context_gates` refills the batch from the cache for every gating
 stream of a pending job still absent, then checks `job.missing_context(available)`
-against the post-refill batch:
+against the post-refill batch (changed by amendment 2026-12-04: values are
+delivered only for a gate that opens):
 
 - non-empty → the job stays pending; its `pending_context_warning(missing)` is
   refreshed to the still-missing streams.
@@ -87,7 +89,8 @@ job with no context never enters the stage at all. The per-tick gate therefore s
 only the small, transient pending bucket — not every active job — and refills only
 gating streams of pending jobs, never the cached context of steady-state active jobs
 (which would re-fire `set_context` and force eager downstream recompute on unchanged
-values).
+values). (Changed by amendment 2026-12-04: the gate also scans active jobs whose
+deferred part is still closed, and refills only for a gate that opens.)
 
 Time-based activation is preserved: `should_start(current_time)` drives the job *out
 of* `scheduled` on time, independent of stream-arrival timing. The readiness gate
@@ -230,6 +233,14 @@ primary.gating_streams = bound_gating_streams | primary_workflow.requested_conte
 deferred.gating_streams = bound_gating_streams | deferred_workflow.requested_context_streams
 ```
 
+Bound context streams therefore gate both parts, even a binding that only one
+part's graph consumes. This is harmless as long as every binding on a spec with a
+split workflow declares a default, so it never holds a gate closed. Today the only
+such bindings are the ROI requests of detector views, and they do. A binding without
+a default that only the deferred graph consumes would hold back the primary part;
+the fix would be to intersect `bound_gating_streams` with the context keys each
+graph consumes.
+
 The primary part gates the job exactly as described above (`pending_context`). The
 deferred part gates only itself:
 
@@ -267,8 +278,11 @@ Delivery now happens only for a gate that opens. Before this amendment, every ti
 refilled the batch with the cached gating streams of every pending job, opening or
 not. A deferred gate can stay closed indefinitely (the lookup table producer may be
 down) while its job is active, so refilling its streams on every tick would re-fire
-`set_context` on the primary part each time. Two consequences remain:
+`set_context` on the primary part each time. As a consequence, when the deferred
+gate opens on a later tick than the primary gate, context shared by both parts (e.g.
+a motor position) is delivered to the primary part once more. Once every gate of
+every job is open, the per-tick check reads nothing from the cache.
 
-- When the deferred gate opens on a later tick than the primary gate, context shared
-  by both parts (e.g. a motor position) is delivered to the primary part once more.
-- With no closed gate, the per-tick check reads nothing from the cache.
+Which streams of a gate are missing is decided in one place, for both gates and for
+re-arming the warning of a pending job on reset: a stream is missing unless the
+batch, the context cache or a binding default supplies it.

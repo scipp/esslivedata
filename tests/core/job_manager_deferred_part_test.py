@@ -44,6 +44,13 @@ class _Temp:
     """Workflow key of the context both parts consume."""
 
 
+class _Roi:
+    """Workflow key of the context both parts consume, with a binding default."""
+
+
+ROI_DEFAULT = 'no roi'
+
+
 class CountingContextCache(FakeContextCache):
     """Context cache recording how often the gate reads it."""
 
@@ -82,6 +89,9 @@ def workflow_id_and_factory(
         outputs=SimpleTestOutputs,
     )
     handle.add_context_binding(stream_name='temp', workflow_key=_Temp)
+    handle.add_context_binding(
+        stream_name='roi', workflow_key=_Roi, default=ROI_DEFAULT
+    )
     handle.attach_factory()(lambda: SplitWorkflow(primary=primary, deferred=deferred))
     return handle.workflow_id, JobFactory(instrument, service_name='data_reduction')
 
@@ -91,13 +101,16 @@ def cache() -> CountingContextCache:
     return CountingContextCache()
 
 
-@pytest.fixture
+@pytest.fixture(params=[1, 2], ids=['sequential', 'thread_pool'])
 def manager(
+    request: pytest.FixtureRequest,
     workflow_id_and_factory: tuple[WorkflowId, JobFactory],
     cache: CountingContextCache,
-) -> JobManager:
+):
     _, factory = workflow_id_and_factory
-    return JobManager(factory, context_reader=cache)
+    manager = JobManager(factory, context_reader=cache, job_threads=request.param)
+    yield manager
+    manager.shutdown()
 
 
 @pytest.fixture
@@ -157,11 +170,11 @@ class TestJobFactorySplitWorkflow:
             job_id=job_id, config=WorkflowConfig(identifier=workflow_id, job_id=job_id)
         )
 
-        assert job.gating_streams == {'temp'}
-        assert job.deferred_gating_streams == {'temp', 'lut'}
-        assert job.input_stream_names == {'temp', 'lut'}
-        assert primary.context_keys == {'temp': _Temp}
-        assert deferred.context_keys == {'temp': _Temp, 'lut': _Lut}
+        assert job.gating_streams == {'temp', 'roi'}
+        assert job.deferred_gating_streams == {'temp', 'roi', 'lut'}
+        assert job.input_stream_names == {'temp', 'roi', 'lut'}
+        assert primary.context_keys == {'temp': _Temp, 'roi': _Roi}
+        assert deferred.context_keys == {'temp': _Temp, 'roi': _Roi, 'lut': _Lut}
 
 
 class TestDeferredPartGate:
@@ -202,6 +215,32 @@ class TestDeferredPartGate:
         status = manager.get_job_status(job_id)
         assert status.state == JobState.active
         assert status.warning_message is None
+
+    def test_deferred_gate_opens_on_a_stream_arriving_in_the_batch(
+        self, manager, schedule, cache, deferred
+    ) -> None:
+        cache.values['temp'] = sc.scalar(20.0)
+        schedule()
+        tick(manager, 100)
+
+        results = tick(manager, 200, lut=sc.scalar(1.0))
+
+        assert output_names(results) == {'toa', 'wavelength'}
+        assert {'temp', 'lut'} <= deferred.accumulate_calls[0].keys()
+
+    def test_binding_default_is_delivered_when_the_deferred_gate_opens_later(
+        self, manager, schedule, cache, primary, deferred
+    ) -> None:
+        cache.values['temp'] = sc.scalar(20.0)
+        schedule()
+        tick(manager, 100)
+        assert primary.accumulate_calls[0]['roi'] == ROI_DEFAULT
+
+        cache.values['lut'] = sc.scalar(1.0)
+        results = tick(manager, 200)
+
+        assert output_names(results) == {'toa', 'wavelength'}
+        assert deferred.accumulate_calls[0]['roi'] == ROI_DEFAULT
 
     def test_deferred_gate_opens_on_the_same_tick_as_the_primary_gate(
         self, manager, schedule, cache, primary, deferred
@@ -316,3 +355,16 @@ class TestDeferredPartGate:
         tick(manager, 400)
 
         assert cache.reads == reads
+
+
+def test_reset_of_pending_job_warns_only_of_streams_without_default(
+    manager, schedule
+) -> None:
+    job_id = schedule()
+    tick(manager, 100)
+
+    manager.reset_job(job_id)
+
+    status = manager.get_job_status(job_id)
+    assert status.state == JobState.pending_context
+    assert status.warning_message == 'Waiting for context streams: temp'

@@ -17,15 +17,11 @@ from scippnexus import NXdetector
 # Import types unconditionally for runtime type hint resolution
 # (used by workflow_factory.attach_factory to inspect parameter types)
 from ...config.roi_names import get_roi_mapper, roi_stream_name
-from ...config.spectral_coords import SpectralAxis, spectral_field_name
+from ...config.spectral_coords import SpectralAxis, spectral_output_name
 from ...config.workflow_spec import Temporality
 from ...preprocessors.accumulators import make_no_copy_accumulator_pair
 from ...preprocessors.downsample_pixel_ids import SOURCE_RESOLUTION
-from ..detector_view_specs import (
-    DetectorViewOutputs,
-    DetectorViewOutputsBase,
-    DetectorViewParamsBase,
-)
+from ..detector_view_specs import DetectorViewParamsBase, make_detector_view_outputs
 from ..lut_context import detector_lookup_table
 from ..stream_processor_workflow import StreamProcessorWorkflow
 from ..workflow_factory import SplitWorkflow, WorkflowFactory
@@ -204,7 +200,7 @@ class DetectorViewFactory:
                 )
                 roi_support = config.roi_support
 
-        # Target keys of the outputs along the spectral axis, by their TOA name
+        # Target keys by the name of their field in the spec's outputs
         target_keys: dict[str, type] = {
             'cumulative': DetectorImage[Cumulative],
             'current': DetectorImage[Current],
@@ -241,17 +237,22 @@ class DetectorViewFactory:
                     'roi_counts_in_range_current': ROICountsInRange[Current],
                 }
             )
-        outputs = DetectorViewOutputs if roi_support else DetectorViewOutputsBase
+            if roi_readbacks:
+                target_keys['roi_rectangle'] = ROIRectangleReadback
+                target_keys['roi_polygon'] = ROIPolygonReadback
+        # The time-of-arrival outputs of the spec; only its spectral fields are
+        # renamed for a part along another axis.
+        outputs = make_detector_view_outputs(
+            roi_support=roi_support, spectrum_view=config.spectrum_view
+        )
         window_outputs = [
-            spectral_field_name(name, axis)
+            spectral_output_name(outputs, name, axis)
             for name in outputs.fields_with(Temporality.window)
         ]
         target_keys = {
-            spectral_field_name(name, axis): key for name, key in target_keys.items()
+            spectral_output_name(outputs, name, axis): key
+            for name, key in target_keys.items()
         }
-        if roi_support and roi_readbacks:
-            target_keys['roi_rectangle'] = ROIRectangleReadback
-            target_keys['roi_polygon'] = ROIPolygonReadback
 
         # Reset the cumulative histogram when the detector moves: summing across a
         # move mixes incompatible geometries (geometric views shift screen bins;

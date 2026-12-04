@@ -224,9 +224,10 @@ class TestDetectorViewParamsRangeFilter:
 
     def test_toa_only_params_have_no_wavelength_axis(self):
         params = TOAOnlyDetectorViewParams()
-        with pytest.raises(KeyError):
+        assert params.offered_spectral_axes() == (SpectralAxis.toa,)
+        with pytest.raises(ValueError, match='no parameters along wavelength'):
             params.edges(SpectralAxis.wavelength)
-        with pytest.raises(KeyError):
+        with pytest.raises(ValueError, match='no parameters along wavelength'):
             params.range_filter(SpectralAxis.wavelength)
 
 

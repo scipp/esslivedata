@@ -10,6 +10,7 @@ For tests that require factory implementations, see
 registered_workflow_factories_test.py.
 """
 
+import typing
 import uuid
 
 import pydantic
@@ -23,6 +24,7 @@ from ess.livedata.dashboard.plotter_registry import plotter_registry
 from ess.livedata.dashboard.workflow_configuration_adapter import (
     WorkflowConfigurationAdapter,
 )
+from ess.livedata.workflows.detector_view_specs import SpectralParamsBase
 
 
 def _collect_workflow_specs():
@@ -277,18 +279,22 @@ def test_outputs_carry_wavelength_fields_iff_params_offer_wavelength(
 
     A spec whose params offer wavelength publishes the wavelength twin of each
     time-of-arrival field; a TOA-only spec declares no wavelength field, so its
-    plots show no axis selector.
+    plots show no axis selector. The coordinate modes the params let a user
+    select are exactly those along the offered axes.
     """
     spec = instrument_registry[instrument_name].workflow_factory[workflow_id]
-    axes = {spec.outputs.spectral_axis(name) for name in spec.outputs.model_fields}
-    field = spec.params.model_fields.get('coordinate_mode')
-    offers_wavelength = field is not None
-    try:
-        if offers_wavelength:
-            field.annotation(mode='wavelength')
-    except pydantic.ValidationError:
-        offers_wavelength = False
+    if not issubclass(spec.params, SpectralParamsBase):
+        assert SpectralAxis.wavelength not in _output_axes(spec.outputs)
+        return
+    offered = set(spec.params.offered_spectral_axes())
+    mode_settings = spec.params.model_fields['coordinate_mode'].annotation
+    modes = typing.get_args(mode_settings.model_fields['mode'].annotation)
+    axes = {axis for mode in modes for axis in mode_settings(mode=mode).spectral_axes}
 
-    assert (SpectralAxis.wavelength in axes) == (
-        SpectralAxis.toa in axes and offers_wavelength
-    )
+    assert axes == offered
+    assert _output_axes(spec.outputs) == offered
+
+
+def _output_axes(outputs) -> set[SpectralAxis]:
+    axes = {outputs.spectral_axis(name) for name in outputs.model_fields}
+    return axes - {None}

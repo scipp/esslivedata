@@ -297,8 +297,12 @@ class JobPart:
     start_time: Timestamp | None = field(default=None, init=False)
     end_time: Timestamp | None = field(default=None, init=False)
 
-    def accumulate(self, data: JobData, *, job_id: JobId) -> None:
-        """Accumulate ``data`` and extend the time bounds if it holds primary data."""
+    def accumulate(self, data: JobData, *, job_id: JobId, part: str) -> None:
+        """Accumulate ``data`` and extend the time bounds if it holds primary data.
+
+        ``job_id`` and ``part`` (``'primary'`` or ``'deferred'``) identify the
+        part in the log.
+        """
         # Primary and aux data are both keyed by canonical stream name, which
         # is exactly how the workflow's dynamic/context keys are keyed (aux
         # roles are resolved at workflow construction). No remapping needed.
@@ -321,6 +325,7 @@ class JobPart:
             logger.warning(
                 'job_start_time_relatched',
                 job_id=str(job_id),
+                part=part,
                 previous_start_time=str(self.start_time),
                 start_time=str(data.start_time),
                 end_time=str(data.end_time),
@@ -436,7 +441,6 @@ class Job:
         """Context stream names whose value must be available before running.
 
         These gate the primary part, and with it the job. See
-        :meth:`missing_context` and
         :doc:`/developer/adr/0002-context-stream-gating-at-jobmanager`.
         """
         return self._primary.gating_streams
@@ -470,22 +474,6 @@ class Job:
         """
         return self._context_defaults
 
-    def missing_context(self, available: set[str]) -> set[str]:
-        """
-        Gating-stream names that have no value available yet.
-
-        The :class:`JobManager` consults this each tick (against the stream
-        names present after refilling the batch from the context cache) to
-        decide whether to gate the job: any missing gating stream indicates a
-        parametric input
-        whose accumulator has not produced a value, so running the workflow
-        would either crash or silently produce data attributed to an
-        uninitialised context. Dynamic aux (e.g. monitor streams that
-        accumulate over time) is not in this set and does not gate.
-        See :doc:`/developer/adr/0002-context-stream-gating-at-jobmanager`.
-        """
-        return self.gating_streams - available
-
     @property
     def reset_on_run_transition(self) -> bool:
         return self._reset_on_run_transition
@@ -495,7 +483,8 @@ class Job:
         return self._supports_reset
 
     @property
-    def _open_deferred(self) -> JobPart | None:
+    def _receiving_deferred(self) -> JobPart | None:
+        """The deferred part if its gate is open, else None."""
         return self._deferred if self._deferred_open else None
 
     def add(self, data: JobData) -> JobReply:
@@ -506,14 +495,14 @@ class Job:
         primary part accepted the data and the job can still finalize it.
         """
         try:
-            self._primary.accumulate(data, job_id=self._job_id)
+            self._primary.accumulate(data, job_id=self._job_id, part='primary')
         except Exception:
             tb = traceback.format_exc()
             message = f"Job failed to process latest data.\n\n{tb}"
             return JobReply(job_id=self._job_id, error_message=message)
-        if (deferred := self._open_deferred) is not None:
+        if (deferred := self._receiving_deferred) is not None:
             try:
-                deferred.accumulate(data, job_id=self._job_id)
+                deferred.accumulate(data, job_id=self._job_id, part='deferred')
             except Exception:
                 tb = traceback.format_exc()
                 message = f"Deferred part failed to process latest data.\n\n{tb}"
@@ -553,7 +542,7 @@ class Job:
         try:
             outputs = self._primary.finalize()
             warnings = []
-            deferred = self._open_deferred
+            deferred = self._receiving_deferred
             if deferred is not None and deferred.start_time is not None:
                 try:
                     deferred_outputs = deferred.finalize()

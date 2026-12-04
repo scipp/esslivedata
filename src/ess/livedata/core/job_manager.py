@@ -351,9 +351,10 @@ class JobManager:
             Reads current values from the preprocessor's context cache for the
             given stream names; streams without a value yet are absent from the
             result. The context gate (ADR 0002) treats this cache as the single
-            source of truth for which gating streams are available: each batch
-            is refilled from it before deciding whether a gate opens, so a gate
-            cannot open without its values being deliverable.
+            source of truth for which gating streams are available: a gate opens
+            when the cache, the batch or a binding default supplies each of its
+            streams, and the cached values are delivered into the batch on that
+            tick, so a gate cannot open without its values being deliverable.
         job_threads:
             Number of worker threads for job processing (1 = sequential).
         clock:
@@ -552,8 +553,9 @@ class JobManager:
         record.error_message = None
         record.warning_message = None
         if record.phase is JobPhase.pending_context:
-            cached = {s.name for s in self._context_reader(record.job.gating_streams)}
-            if missing := record.job.missing_context(cached):
+            gate = record.job.gating_streams
+            cached = {s.name for s in self._context_reader(gate)}
+            if missing := _missing_context(record.job, gate, cached):
                 record.warning_message = pending_context_warning(missing)
 
     def on_run_start(self, info: RunStart) -> None:
@@ -898,9 +900,9 @@ def _fill_gate(
     :
         The streams with no value, empty if the gate is open.
     """
-    absent = gate - present
-    if missing := absent - cached.keys() - job.context_defaults.keys():
+    if missing := _missing_context(job, gate, present | cached.keys()):
         return missing
+    absent = gate - present
     for name in absent:
         # A stream the cache cannot supply falls back to the binding's declared
         # default, which is what lets a job whose producer may never publish
@@ -916,6 +918,27 @@ def _fill_gate(
         data.data[stream] = value
     present |= absent
     return set()
+
+
+def _missing_context(job: Job, gate: set[str], available: set[str]) -> set[str]:
+    """Streams of ``gate`` with neither a value in ``available`` nor a default.
+
+    A gate opens exactly when this is empty. A missing stream is a parametric
+    input with no value yet, so running the part would crash or produce data
+    attributed to an uninitialised context. A binding default
+    (:attr:`Job.context_defaults`) stands in for a value. See
+    :doc:`/developer/adr/0002-context-stream-gating-at-jobmanager`.
+
+    Parameters
+    ----------
+    job:
+        The job owning the gate, for its context defaults.
+    gate:
+        The gating streams of one part of ``job``.
+    available:
+        Names of the streams with a value, in the batch or the context cache.
+    """
+    return gate - available - job.context_defaults.keys()
 
 
 def pending_context_warning(missing: set[str]) -> str:

@@ -13,12 +13,9 @@ and should only be imported by backend services.
 
 from __future__ import annotations
 
-import abc
-import dataclasses
-import functools
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import pydantic
 import scipp as sc
@@ -29,9 +26,8 @@ from ..config.roi_names import DETECTOR_PIXELS_COORD
 from ..config.spectral_coords import (
     SpectralAxis,
     spectral_edges_template_coords,
-    spectral_field_name,
     spectral_range_template_coords,
-    wavelength_template,
+    with_wavelength_twins,
 )
 from ..config.workflow_spec import (
     CumulativeOutput,
@@ -91,38 +87,69 @@ class TOAOnlyCoordinateModeSettings(CoordinateModeSettings):
     table, or the workflow is not wired to receive one.
     """
 
-    mode: CoordinateMode = pydantic.Field(
+    mode: Literal['toa'] = pydantic.Field(
         default='toa',
         description="Coordinate system for event data. Only TOA (time-of-arrival) "
         "is available for this workflow.",
         json_schema_extra={'labels': {'toa': 'Time of arrival (TOA)'}},
     )
 
-    @pydantic.field_validator('mode')
+
+SPECTRAL_PARAM_FIELDS: dict[SpectralAxis, tuple[str, str]] = {
+    SpectralAxis.toa: ('toa_edges', 'toa_range'),
+    SpectralAxis.wavelength: ('wavelength_edges', 'wavelength_range'),
+}
+"""Params fields holding the histogram edges and the range filter of each axis."""
+
+
+class SpectralParamsBase(pydantic.BaseModel):
+    """Params of a workflow histogramming along one or more spectral axes.
+
+    A model offers a spectral axis by declaring both fields that
+    :data:`SPECTRAL_PARAM_FIELDS` lists for it. Its ``coordinate_mode`` must
+    offer exactly the modes along those axes, so a model without the wavelength
+    fields narrows it to :class:`TOAOnlyCoordinateModeSettings`.
+    """
+
     @classmethod
-    def _validate_toa_only(cls, v: CoordinateMode) -> CoordinateMode:
-        if v != 'toa':
+    def offered_spectral_axes(cls) -> tuple[SpectralAxis, ...]:
+        """The spectral axes this model has histogram edges and a range filter for."""
+        return tuple(
+            axis
+            for axis, fields in SPECTRAL_PARAM_FIELDS.items()
+            if all(field in cls.model_fields for field in fields)
+        )
+
+    def edges(self, axis: SpectralAxis) -> sc.Variable:
+        """Return the histogram edges along ``axis``."""
+        edges, _ = self._axis_params(axis)
+        return edges.get_edges()
+
+    def range_filter(
+        self, axis: SpectralAxis
+    ) -> tuple[sc.Variable, sc.Variable] | None:
+        """Return the range filter along ``axis``, if enabled."""
+        _, selected = self._axis_params(axis)
+        return selected.range if selected.enabled else None
+
+    def _axis_params(self, axis: SpectralAxis) -> tuple[Any, Any]:
+        if axis not in (offered := self.offered_spectral_axes()):
             raise ValueError(
-                f"Only 'toa' mode is supported for this workflow, got '{v}'. "
-                "Wavelength needs a lookup table and detector geometry, "
-                "which this workflow has no way to obtain."
+                f"{type(self).__name__} has no parameters along {axis!s}; it "
+                f"offers {', '.join(offered)} only."
             )
-        return v
+        edges, range_filter = SPECTRAL_PARAM_FIELDS[axis]
+        return getattr(self, edges), getattr(self, range_filter)
 
 
-class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
+class DetectorViewParamsBase(SpectralParamsBase):
     """Common interface for detector-view parameter models.
 
-    Subclasses expose the coordinate mode together with the edges and range
-    filter along each spectral axis they offer, so a single factory
+    Subclasses add the fields of further spectral axes or narrow the
+    coordinate mode, so a single factory
     (:meth:`DetectorViewFactory.make_workflow`) serves every detector-view
     spec regardless of which coordinate modes it offers.
     """
-
-    offers_wavelength: ClassVar[bool]
-    """Whether a coordinate mode with a wavelength axis can be selected. The spec's
-    outputs then include the wavelength fields (see
-    :func:`make_detector_view_outputs`)."""
 
     coordinate_mode: CoordinateModeSettings = pydantic.Field(
         title="Coordinate Mode",
@@ -146,26 +173,6 @@ class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
         ),
         default_factory=models.PixelWeighting,
     )
-
-    @abc.abstractmethod
-    def edges(self, axis: SpectralAxis) -> sc.Variable:
-        """Return the histogram edges along ``axis``."""
-
-    @abc.abstractmethod
-    def range_filter(
-        self, axis: SpectralAxis
-    ) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter along ``axis``, if enabled."""
-
-
-class TOAHistogramFields(pydantic.BaseModel):
-    """TOA range filter and histogram edges, shared by every detector-view model.
-
-    Fields only — which axes a model offers stays with the concrete params
-    model, so a model offering wavelength cannot silently inherit TOA-only
-    accessors.
-    """
-
     toa_range: parameter_models.TOARange = pydantic.Field(
         title="Time of Arrival Range",
         description="Time of arrival range filter.",
@@ -189,10 +196,8 @@ class TOAHistogramFields(pydantic.BaseModel):
     )
 
 
-class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
+class DetectorViewParams(DetectorViewParamsBase):
     """Detector-view parameters offering time of arrival and wavelength."""
-
-    offers_wavelength: ClassVar[bool] = True
 
     # Wavelength settings
     wavelength_range: parameter_models.WavelengthRangeFilter = pydantic.Field(
@@ -211,28 +216,9 @@ class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
         ),
     )
 
-    def edges(self, axis: SpectralAxis) -> sc.Variable:
-        """Return the histogram edges along ``axis``."""
-        return {
-            SpectralAxis.toa: self.toa_edges,
-            SpectralAxis.wavelength: self.wavelength_edges,
-        }[axis].get_edges()
 
-    def range_filter(
-        self, axis: SpectralAxis
-    ) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter along ``axis``, if enabled."""
-        selected = {
-            SpectralAxis.toa: self.toa_range,
-            SpectralAxis.wavelength: self.wavelength_range,
-        }[axis]
-        return selected.range if selected.enabled else None
-
-
-class TOAOnlyDetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
+class TOAOnlyDetectorViewParams(DetectorViewParamsBase):
     """Detector-view parameters restricted to time-of-arrival."""
-
-    offers_wavelength: ClassVar[bool] = False
 
     coordinate_mode: TOAOnlyCoordinateModeSettings = pydantic.Field(
         title="Coordinate Mode",
@@ -240,17 +226,6 @@ class TOAOnlyDetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
         "is available for this workflow.",
         default_factory=TOAOnlyCoordinateModeSettings,
     )
-
-    def edges(self, axis: SpectralAxis) -> sc.Variable:
-        """Return the histogram edges along ``axis``, which can only be TOA."""
-        return {SpectralAxis.toa: self.toa_edges}[axis].get_edges()
-
-    def range_filter(
-        self, axis: SpectralAxis
-    ) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter along ``axis``, which can only be TOA."""
-        selected = {SpectralAxis.toa: self.toa_range}[axis]
-        return selected.range if selected.enabled else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -582,51 +557,6 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
     )
 
 
-def with_wavelength_twins[T: WorkflowOutputsBase](outputs: type[T]) -> type[T]:
-    """Return a subclass of ``outputs`` with a wavelength twin of each TOA field.
-
-    The twin of a field annotated :attr:`SpectralAxis.toa` is named by
-    :func:`~ess.livedata.config.spectral_coords.spectral_field_name`. It has the
-    field's temporality, title and description, and the field's template moved to
-    the wavelength axis. Each view lists the twins of its fields after them, so a
-    plot can switch between the axes.
-
-    Parameters
-    ----------
-    outputs:
-        Outputs model whose spectral fields are along time of arrival.
-    """
-    twins = {
-        name: spectral_field_name(name, SpectralAxis.wavelength)
-        for name in outputs.model_fields
-        if outputs.spectral_axis(name) == SpectralAxis.toa
-    }
-    fields = {}
-    for name, twin in twins.items():
-        info = outputs.model_fields[name]
-        fields[twin] = (
-            Annotated[sc.DataArray, outputs.temporality(name), SpectralAxis.wavelength],
-            pydantic.Field(
-                title=f'{info.title} (wavelength)',
-                description=info.description,
-                default_factory=functools.partial(_twin_template, info.default_factory),
-            ),
-        )
-    model = pydantic.create_model(outputs.__name__, __base__=outputs, **fields)
-    model.output_views = tuple(
-        dataclasses.replace(
-            view,
-            fields=(*view.fields, *(twins[f] for f in view.fields if f in twins)),
-        )
-        for view in outputs.output_views
-    )
-    return model
-
-
-def _twin_template(toa_factory: Callable[[], sc.DataArray]) -> sc.DataArray:
-    return wavelength_template(toa_factory())
-
-
 def _make_spectrum_template(output_dims: list[str]) -> sc.DataArray:
     # Append a placeholder spectral dim so the template has the right ndim for
     # plotter selection. The actual dim name is determined at runtime by the transform.
@@ -662,8 +592,9 @@ def make_detector_view_outputs(
         matching ``spectrum_view.output_dims``.
     wavelength:
         Whether to include the wavelength twin of each time-of-arrival output
-        (see :func:`with_wavelength_twins`). Pass
-        :attr:`DetectorViewParamsBase.offers_wavelength` of the spec's params.
+        (see :func:`~ess.livedata.config.spectral_coords.with_wavelength_twins`),
+        if the spec's params offer wavelength
+        (:meth:`SpectralParamsBase.offered_spectral_axes`).
 
     Returns
     -------

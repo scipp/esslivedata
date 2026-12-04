@@ -985,16 +985,13 @@ class TestJobWithDeferredPart:
         assert result.data is None
         assert "both produce output(s): toa" in result.error_message
 
-    def test_reset_clears_both_parts_and_keeps_the_gate_open(
-        self, job: Job, primary: NamedOutputProcessor, deferred: NamedOutputProcessor
-    ) -> None:
+    def test_reset_clears_both_parts_and_keeps_the_gate_open(self, job: Job) -> None:
         job.open_deferred()
         job.process(_batch(100, value=5.0))
 
         job.reset()
         _, result = job.process(_batch(300, value=1.0))
 
-        assert (primary.clear_calls, deferred.clear_calls) == (1, 1)
         assert not job.deferred_gate_closed
         for name in ("toa", "wavelength"):
             assert sc.identical(result.data[name].data, sc.scalar(1.0))

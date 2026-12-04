@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import abc
 from typing import ClassVar
 
 import pydantic
@@ -17,6 +16,7 @@ from ..config.spectral_coords import (
     SpectralAxis,
     spectral_edges_template_coords,
     spectral_range_template_coords,
+    with_wavelength_twins,
 )
 from ..config.workflow_spec import (
     MONITORS,
@@ -26,10 +26,10 @@ from ..config.workflow_spec import (
 )
 from .detector_view_specs import (
     CoordinateModeSettings,
+    SpectralParamsBase,
     TOACumulativeOutput,
     TOAOnlyCoordinateModeSettings,
     TOAWindowOutput,
-    with_wavelength_twins,
 )
 from .workflow_factory import SpecHandle, SplitWorkflow, Workflow, WorkflowFactoryFn
 
@@ -42,44 +42,20 @@ _TOA_EDGES_DESCRIPTION = (
 )
 
 
-class MonitorDataParamsBase(pydantic.BaseModel, abc.ABC):
+class MonitorDataParamsBase(SpectralParamsBase):
     """Common interface for monitor histogram parameter models.
 
-    Subclasses expose the edges and range filter along each spectral axis they
-    offer, narrowing :attr:`coordinate_mode` to the modes they support. This
-    lets a single workflow factory (:func:`make_monitor_workflow_factory`)
-    serve every monitor spec regardless of which coordinate modes it offers.
+    Subclasses add the fields of further spectral axes or narrow
+    :attr:`coordinate_mode`, so a single workflow factory
+    (:func:`make_monitor_workflow_factory`) serves every monitor spec regardless
+    of which coordinate modes it offers.
     """
-
-    offers_wavelength: ClassVar[bool]
-    """Whether a coordinate mode with a wavelength axis can be selected. The spec's
-    outputs then include the wavelength fields."""
 
     coordinate_mode: CoordinateModeSettings = pydantic.Field(
         title="Coordinate Mode",
         description="Select coordinate system for monitor data.",
         default_factory=CoordinateModeSettings,
     )
-
-    @abc.abstractmethod
-    def edges(self, axis: SpectralAxis) -> sc.Variable:
-        """Return the histogram edges along ``axis``."""
-
-    @abc.abstractmethod
-    def range_filter(
-        self, axis: SpectralAxis
-    ) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter along ``axis``, if enabled."""
-
-
-class _MonitorTOAFields(pydantic.BaseModel):
-    """TOA histogram edges and range filter, shared by both monitor models.
-
-    Fields only — which axes a model offers stays with the concrete params
-    model, so a model offering wavelength cannot silently inherit TOA-only
-    accessors.
-    """
-
     toa_edges: parameter_models.TOAEdges = pydantic.Field(
         title="Time of Arrival Edges",
         description=_TOA_EDGES_DESCRIPTION,
@@ -97,15 +73,13 @@ class _MonitorTOAFields(pydantic.BaseModel):
     )
 
 
-class TOAOnlyMonitorDataParams(_MonitorTOAFields, MonitorDataParamsBase):
+class TOAOnlyMonitorDataParams(MonitorDataParamsBase):
     """
     Monitor data parameters restricted to TOA mode only.
 
     Use this where wavelength mode cannot work: it needs each monitor's flight
     path, taken from the instrument's geometry file.
     """
-
-    offers_wavelength: ClassVar[bool] = False
 
     coordinate_mode: TOAOnlyCoordinateModeSettings = pydantic.Field(
         title="Coordinate Mode",
@@ -114,22 +88,9 @@ class TOAOnlyMonitorDataParams(_MonitorTOAFields, MonitorDataParamsBase):
         default_factory=TOAOnlyCoordinateModeSettings,
     )
 
-    def edges(self, axis: SpectralAxis) -> sc.Variable:
-        """Return the histogram edges along ``axis``, which can only be TOA."""
-        return {SpectralAxis.toa: self.toa_edges}[axis].get_edges()
 
-    def range_filter(
-        self, axis: SpectralAxis
-    ) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter along ``axis``, which can only be TOA."""
-        selected = {SpectralAxis.toa: self.toa_range}[axis]
-        return selected.range if selected.enabled else None
-
-
-class MonitorDataParams(_MonitorTOAFields, MonitorDataParamsBase):
+class MonitorDataParams(MonitorDataParamsBase):
     """Parameters for monitor histogram workflow offering TOA and wavelength."""
-
-    offers_wavelength: ClassVar[bool] = True
 
     # Wavelength settings
     wavelength_edges: parameter_models.WavelengthEdges = pydantic.Field(
@@ -147,23 +108,6 @@ class MonitorDataParams(_MonitorTOAFields, MonitorDataParamsBase):
         description="Wavelength range filter.",
         default=parameter_models.WavelengthRangeFilter(),
     )
-
-    def edges(self, axis: SpectralAxis) -> sc.Variable:
-        """Return the histogram edges along ``axis``."""
-        return {
-            SpectralAxis.toa: self.toa_edges,
-            SpectralAxis.wavelength: self.wavelength_edges,
-        }[axis].get_edges()
-
-    def range_filter(
-        self, axis: SpectralAxis
-    ) -> tuple[sc.Variable, sc.Variable] | None:
-        """Return the range filter along ``axis``, if enabled."""
-        selected = {
-            SpectralAxis.toa: self.toa_range,
-            SpectralAxis.wavelength: self.wavelength_range,
-        }[axis]
-        return selected.range if selected.enabled else None
 
 
 def _make_scalar_template() -> sc.DataArray:
@@ -317,7 +261,8 @@ def register_monitor_workflow_specs(
         "Histogrammed and time-integrated beam monitor. The monitor "
         "is histogrammed or rebinned into specified time-of-arrival (TOA) bins"
     )
-    if params.offers_wavelength:
+    offers_wavelength = SpectralAxis.wavelength in params.offered_spectral_axes()
+    if offers_wavelength:
         description += (
             ", into wavelength bins, or both. Wavelength needs the wavelength "
             "lookup table; with both, the TOA outputs do not wait for it."
@@ -338,7 +283,7 @@ def register_monitor_workflow_specs(
         params=params,
         outputs=(
             MonitorHistogramWavelengthOutputs
-            if params.offers_wavelength
+            if offers_wavelength
             else MonitorHistogramOutputs
         ),
         # Every instrument's cumulative monitor total and histogram are NICOS

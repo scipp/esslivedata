@@ -30,6 +30,7 @@ from .detector_downsampling import (
     is_reachable_resolution,
     resolve_downsampling,
 )
+from .spectral_coords import SpectralAxis
 from .stream import (
     NO_DEFAULT,
     AxisRange,
@@ -748,7 +749,7 @@ class Instrument:
                 output_template=output_template,
                 roi_support=roi_support,
                 spectrum_view=spectrum_view,
-                wavelength=params.offers_wavelength,
+                wavelength=SpectralAxis.wavelength in params.offered_spectral_axes(),
             ),
             device_outputs=device_outputs,
         )

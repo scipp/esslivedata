@@ -97,6 +97,12 @@ def main() -> None:
             )
             continue
         if not hasattr(workflow, 'visualize'):
+            # E.g. a SplitWorkflow. Specs default to time of arrival only, so with
+            # the default params used here no factory returns one.
+            print(
+                f"Skipped {wid}: {type(workflow).__name__} has no graph to visualize",
+                file=sys.stderr,
+            )
             continue
         try:
             graph = workflow.visualize(graph_attr={'rankdir': args.rankdir})

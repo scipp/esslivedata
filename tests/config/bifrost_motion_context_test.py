@@ -60,7 +60,7 @@ def _gating_streams(bifrost, spec_name: str) -> set[str]:
     )
     service = bifrost.workflow_factory.get_service(workflow_id)
     job = JobFactory(bifrost, service_name=service).create(job_id=job_id, config=config)
-    return job.missing_context(set())
+    return job.gating_streams
 
 
 @pytest.mark.parametrize(

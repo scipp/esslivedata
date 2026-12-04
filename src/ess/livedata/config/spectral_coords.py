@@ -9,9 +9,19 @@ the summed interval as two scalar coords, so the dashboard can divide by its
 width and show counts per unit of the axis, e.g. counts/µs or counts/Å.
 """
 
-import enum
+from __future__ import annotations
 
+import dataclasses
+import enum
+import functools
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Annotated
+
+import pydantic
 import scipp as sc
+
+if TYPE_CHECKING:
+    from .workflow_spec import WorkflowOutputsBase
 
 
 class SpectralAxis(enum.StrEnum):
@@ -85,6 +95,28 @@ def spectral_field_name(toa_name: str, axis: SpectralAxis) -> str:
     return f'{toa_name}_{axis}'
 
 
+def spectral_output_name(
+    outputs: type[WorkflowOutputsBase], name: str, axis: SpectralAxis
+) -> str:
+    """Name under which a workflow histogramming along ``axis`` publishes ``name``.
+
+    A field of ``outputs`` annotated :attr:`SpectralAxis.toa` is published under
+    its :func:`spectral_field_name` along ``axis``. Any other field keeps its name.
+
+    Parameters
+    ----------
+    outputs:
+        Outputs model whose spectral fields are along time of arrival.
+    name:
+        Name of a field of ``outputs``.
+    axis:
+        Spectral axis the workflow histograms along.
+    """
+    if outputs.spectral_axis(name) == SpectralAxis.toa:
+        return spectral_field_name(name, axis)
+    return name
+
+
 def spectral_edge_dim(da: sc.DataArray) -> str | None:
     """Spectral dim along which ``da`` has bin edges, None if there is none."""
     return next(
@@ -151,3 +183,57 @@ def wavelength_template(toa_template: sc.DataArray) -> sc.DataArray:
     if SPECTRAL_RANGE_LOW_COORD in template.coords:
         template.coords.update(spectral_range_template_coords(SpectralAxis.wavelength))
     return template
+
+
+def with_wavelength_twins[T: WorkflowOutputsBase](outputs: type[T]) -> type[T]:
+    """Return a subclass of ``outputs`` with a wavelength twin of each TOA field.
+
+    The twin of a field annotated :attr:`SpectralAxis.toa` is named by
+    :func:`spectral_field_name`. It has the field's temporality, title and
+    description, and the field's template moved to the wavelength axis (see
+    :func:`wavelength_template`). Each view lists the twins of its fields after
+    them, so a plot can switch between the axes.
+
+    Parameters
+    ----------
+    outputs:
+        Outputs model whose spectral fields are along time of arrival. It must
+        declare ``output_views``: without them each field would be a view of its
+        own, and no view would hold a field together with its twin.
+    """
+    if not outputs.output_views:
+        raise ValueError(
+            f"{outputs.__name__} declares no output_views, so no view could offer "
+            "a field together with its wavelength twin."
+        )
+    twins = {
+        name: spectral_field_name(name, SpectralAxis.wavelength)
+        for name in outputs.model_fields
+        if outputs.spectral_axis(name) == SpectralAxis.toa
+    }
+    fields = {}
+    for name, twin in twins.items():
+        info = outputs.model_fields[name]
+        fields[twin] = (
+            Annotated[sc.DataArray, outputs.temporality(name), SpectralAxis.wavelength],
+            pydantic.Field(
+                title=f'{info.title} (wavelength)',
+                description=info.description,
+                default_factory=functools.partial(_twin_template, info.default_factory),
+            ),
+        )
+    model = pydantic.create_model(
+        f'{outputs.__name__}WithWavelength', __base__=outputs, **fields
+    )
+    model.output_views = tuple(
+        dataclasses.replace(
+            view,
+            fields=(*view.fields, *(twins[f] for f in view.fields if f in twins)),
+        )
+        for view in outputs.output_views
+    )
+    return model
+
+
+def _twin_template(toa_factory: Callable[[], sc.DataArray]) -> sc.DataArray:
+    return wavelength_template(toa_factory())

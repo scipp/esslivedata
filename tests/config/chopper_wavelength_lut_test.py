@@ -90,8 +90,7 @@ def test_spec_scope_bindings_define_gating_set(instrument) -> None:
         for chopper in instrument.choppers
         for stream in (speed_setpoint_stream, delay_setpoint_stream)
     }
-    # Nothing seen yet → every per-chopper setpoint stream gates the job.
-    assert job.missing_context(set()) == expected
+    assert job.gating_streams == expected
 
 
 def test_chopper_lut_computes_from_context_and_trigger(instrument) -> None:

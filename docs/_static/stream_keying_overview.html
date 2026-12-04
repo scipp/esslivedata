@@ -149,7 +149,7 @@
   <div class="desc"><code>_filter_data_for_job</code> splits each batch by <code>stream.name</code>:</div>
   <div class="desc">&nbsp;&nbsp;&bull; <code>stream.name &isin; job.source_names</code> &rarr; <code>primary_data[<span class="k-stream">stream_name</span>]</code></div>
   <div class="desc">&nbsp;&nbsp;&bull; <code>stream.name &isin; job.input_stream_names</code> &rarr; <code>aux_data[<span class="k-stream">stream_name</span>]</code> (auxiliary and context payloads alike; demultiplexed at translation 3)</div>
-  <div class="desc">A context gate (<code>job.missing_context(available)</code>) holds the job until each required context stream has a value.</div>
+  <div class="desc">A context gate in <code>JobManager</code> holds the job until each required context stream has a value.</div>
 
   <div class="layer l-job">
     <div class="title"><span>Job</span><span class="file mono">core/job.py</span></div>

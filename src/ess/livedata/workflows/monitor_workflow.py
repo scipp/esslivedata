@@ -21,7 +21,7 @@ from ess.reduce.unwrap import GenericUnwrapWorkflow
 from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold, WavelengthMonitor
 from scippnexus import NXmonitor
 
-from ..config.spectral_coords import SpectralAxis, spectral_field_name
+from ..config.spectral_coords import SpectralAxis, spectral_output_name
 from ..config.workflow_spec import Temporality
 from ..preprocessors.accumulation_mode import AccumulationMode, Cumulative, Current
 from .geometry_signal import geometry_signal
@@ -239,7 +239,7 @@ def create_monitor_workflow(
 
     The output names are those of :class:`MonitorHistogramOutputs` along
     ``spectral_axis`` (see
-    :func:`~ess.livedata.config.spectral_coords.spectral_field_name`).
+    :func:`~ess.livedata.config.spectral_coords.spectral_output_name`).
 
     Parameters
     ----------
@@ -330,7 +330,7 @@ def create_monitor_workflow(
         # WavelengthMonitor.
         dynamic_keys={source_name: NeXusData[NXmonitor, SampleRun]},
         target_keys={
-            spectral_field_name(name, spectral_axis): key
+            spectral_output_name(MonitorHistogramOutputs, name, spectral_axis): key
             for name, key in target_keys.items()
         },
         accumulators={
@@ -338,7 +338,7 @@ def create_monitor_workflow(
             AccumulatedMonitorHistogram[Current]: window,
         },
         window_outputs=[
-            spectral_field_name(name, spectral_axis)
+            spectral_output_name(MonitorHistogramOutputs, name, spectral_axis)
             for name in MonitorHistogramOutputs.fields_with(Temporality.window)
         ],
     )

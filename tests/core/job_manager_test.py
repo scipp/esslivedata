@@ -1779,7 +1779,6 @@ class TestJobFactoryDoesNotGateOnAux:
         job = factory.create(job_id=job_id, config=config)
 
         assert job.gating_streams == set()
-        assert job.missing_context(set()) == set()
         # Aux streams are still routed as inputs, just not gating.
         assert job.input_stream_names == {'roi_rectangle', 'monitor1'}
 
@@ -1853,7 +1852,7 @@ class TestJobFactoryContextBinding:
 
         job = factory.create(job_id=job_id, config=config)
 
-        assert job.missing_context(set()) == set()
+        assert job.gating_streams == set()
 
     def test_spec_context_binding_populates_context_keys_and_gates(self) -> None:
         """A spec-scope ContextBinding feeds context_keys and gates the job.
@@ -1889,8 +1888,7 @@ class TestJobFactoryContextBinding:
         job = factory.create(job_id=job_id, config=config)
 
         assert captured['proc'].context_keys == {'temp': _CtxKeyA}
-        assert job.missing_context(set()) == {'temp'}
-        assert job.missing_context({'temp'}) == set()
+        assert job.gating_streams == {'temp'}
         assert 'temp' in job.input_stream_names
 
     def test_binding_with_a_default_gates_and_carries_its_default(self) -> None:
@@ -1974,8 +1972,7 @@ class TestJobFactoryDeclaredContextStreams:
 
         job = self._create(instrument, handle)
 
-        assert job.missing_context(set()) == {'lut'}
-        assert job.missing_context({'lut'}) == set()
+        assert job.gating_streams == {'lut'}
         assert 'lut' in job.input_stream_names
 
     def test_declared_stream_the_workflow_ignores_does_not_gate(self) -> None:
@@ -1988,7 +1985,7 @@ class TestJobFactoryDeclaredContextStreams:
         job = self._create(instrument, handle)
 
         assert proc.offered_context_streams == {_CtxKeyA: 'lut'}
-        assert job.missing_context(set()) == set()
+        assert job.gating_streams == set()
         assert 'lut' not in job.input_stream_names
 
     def test_requested_streams_add_to_bound_ones(self) -> None:
@@ -2003,7 +2000,7 @@ class TestJobFactoryDeclaredContextStreams:
 
         job = self._create(instrument, handle)
 
-        assert job.missing_context(set()) == {'lut', 'temp'}
+        assert job.gating_streams == {'lut', 'temp'}
         assert proc.context_keys == {'lut': _CtxKeyA, 'temp': _CtxKeyB}
 
     def test_requested_stream_has_no_default_and_gates_alongside_one_that_does(
@@ -2025,7 +2022,7 @@ class TestJobFactoryDeclaredContextStreams:
 
         job = self._create(instrument, handle)
 
-        assert job.missing_context(set()) == {'lut', 'roi'}
+        assert job.gating_streams == {'lut', 'roi'}
         assert job.context_defaults == {'roi': 'empty'}
         assert {'lut', 'roi'} <= job.input_stream_names
         assert proc.context_keys == {'lut': _CtxKeyA, 'roi': _CtxKeyB}

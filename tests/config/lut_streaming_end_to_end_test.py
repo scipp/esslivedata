@@ -521,7 +521,7 @@ class TestBothSpectralAxes:
         outputs = dream.workflow_factory[_spec_id(dream, name)].outputs
         by_axis = {
             axis: {f for f in outputs.model_fields if outputs.spectral_axis(f) == axis}
-            for axis in SpectralAxis
+            for axis in (*SpectralAxis, None)
         }
         table_stream = (
             DETECTOR_STREAM if name == 'detector_projection' else (MONITOR_STREAM)
@@ -529,8 +529,9 @@ class TestBothSpectralAxes:
 
         before = self._tick(manager, spec, start=100)
 
-        assert by_axis[SpectralAxis.toa] <= set(before)
-        assert not by_axis[SpectralAxis.wavelength] & set(before)
+        # The primary part publishes every field of the spec that is not along
+        # wavelength, and nothing else.
+        assert set(before) == by_axis[SpectralAxis.toa] | by_axis[None]
         status = manager.get_job_status(job_id)
         assert status.state == JobState.warning
         assert table_stream in status.warning_message
@@ -538,9 +539,9 @@ class TestBothSpectralAxes:
         cache[table_stream] = ingested[table_stream]
         after = self._tick(manager, spec, start=200)
 
-        assert by_axis[SpectralAxis.toa] | by_axis[SpectralAxis.wavelength] <= set(
-            after
-        )
+        # Outputs of the two parts must not clash, so the deferred part
+        # publishes exactly the wavelength fields.
+        assert set(after) == set(outputs.model_fields)
         assert after['cumulative'].coords['start_time'] == _at(100)
         assert after['cumulative_wavelength'].coords['start_time'] == _at(200)
         assert after['counts_total_cumulative_wavelength'].value > 0
