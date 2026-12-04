@@ -1,10 +1,25 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 import json
+from pathlib import Path
 
+import graphviz
 import pytest
 
 from ess.livedata.scripts import visualize_workflows
+
+
+@pytest.fixture(autouse=True)
+def _no_graphviz_executable(monkeypatch):
+    """Write the graph source instead of laying it out with the ``dot`` executable.
+
+    ``dot`` is a system package that is not installed on the CI runners.
+    """
+
+    def render(graph: graphviz.Digraph, filename: Path, *, format: str, **_) -> None:
+        Path(f'{filename}.{format}').write_text(graph.source)
+
+    monkeypatch.setattr(graphviz.Digraph, 'render', render)
 
 
 def _render(monkeypatch, tmp_path, *args: str) -> set[str]:
