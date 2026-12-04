@@ -16,7 +16,7 @@ from ess.livedata.config.workflow_spec import (
     WorkflowId,
     WorkflowOutputsBase,
 )
-from ess.livedata.core.job import Job, JobReply, JobResult, JobState
+from ess.livedata.core.job import Job, JobPart, JobReply, JobResult, JobState
 from ess.livedata.core.job_manager import JobFactory, JobManager, WorkflowData
 from ess.livedata.core.log_throttle import DEFAULT_COOLDOWN_S
 from ess.livedata.core.message import RunStart, StreamId
@@ -72,10 +72,9 @@ class FakeJobFactory(JobFactory):
         job = Job(
             job_id=job_id,
             workflow_id=config.identifier,
-            workflow=processor,
+            primary=JobPart(workflow=processor, gating_streams=set(aux.values())),
             source_names=[job_id.source_name],
             input_streams=set(aux.values()),
-            gating_streams=set(aux.values()),
             context_defaults={
                 name: value
                 for name, value in self._context_defaults.items()
@@ -2056,10 +2055,9 @@ class ThreadTrackingJobFactory(FakeJobFactory):
         job = Job(
             job_id=job_id,
             workflow_id=config.identifier,
-            workflow=processor,
+            primary=JobPart(workflow=processor, gating_streams=set()),
             source_names=[job_id.source_name],
             input_streams=set((config.aux_source_names or {}).values()),
-            gating_streams=set(),
         )
         self.created_jobs.append((job_id, config))
         return job

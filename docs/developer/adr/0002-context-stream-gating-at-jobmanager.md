@@ -1,6 +1,6 @@
 # ADR 0002: Gate workflow execution at the JobManager on context-stream readiness
 
-- Status: accepted (amended 2026-09-02, 2026-09-10)
+- Status: accepted (amended 2026-09-02, 2026-09-10, 2026-12-04)
 - Deciders: Simon
 - Date: 2026-05-21
 
@@ -217,3 +217,58 @@ for a stream is created on its first message, so a stream that never publishes h
 entry to fill. The preprocessor also cannot pick the default. It only knows the
 `StreamKind`, and `LIVEDATA_ROI` does not say whether the request is a rectangle or a
 polygon.
+
+## Amendment 2026-12-04: deferred part with its own gate
+
+A job can run two workflows, each behind its own gate. A factory returns a
+`SplitWorkflow(primary, deferred)` instead of a single workflow, and the job holds
+one `JobPart` per workflow. Each part gates on the bound context streams plus the
+offered and motor streams its own graph requests:
+
+```python
+primary.gating_streams = bound_gating_streams | primary_workflow.requested_context_streams
+deferred.gating_streams = bound_gating_streams | deferred_workflow.requested_context_streams
+```
+
+The primary part gates the job exactly as described above (`pending_context`). The
+deferred part gates only itself:
+
+- While its gate is closed, it receives no data. The job is active, publishes the
+  primary part's outputs, and its status is `warning`, naming the missing streams.
+  This message is kept apart from the warning that every push sets or clears, so a
+  successful push does not hide it.
+- `JobManager` checks the gate on every tick for active jobs whose deferred gate is
+  still closed, including a job activated on the same tick, and opens it the same
+  way as the primary gate: from the context cache plus binding defaults. On opening,
+  the values are delivered in that tick's batch.
+- Once open, it accumulates like the primary part. It tracks its own time bounds, so
+  its outputs carry their own `start_time`, the start of the first batch after
+  opening. `Job.get` merges the outputs of both parts. A name produced by both parts
+  is a programming error and fails the result.
+- A failure of the deferred part, in `accumulate` or `finalize`, is a warning: the
+  primary part's outputs are still published.
+- Opening is one-way, as for the primary gate. A reset clears both parts and leaves
+  the deferred gate open. A job that finishes with the deferred gate closed publishes
+  the primary part's outputs only.
+
+Why: #1380. Scientists want time-of-arrival (TOA) and wavelength outputs from the
+same job, so they can switch a plot between them without restarting. Only the
+wavelength outputs need the wavelength lookup table, and the TOA outputs must never
+wait for it. Gating the whole job on the table would hold back TOA. Letting the
+workflow drop wavelength data until the table arrives is the
+"gate inside the workflow" alternative rejected above. Two jobs would have two
+`JobId`s, and status, commands, results and NICOS devices are all keyed by `JobId`.
+
+The context cache remains the only readiness source. There is no per-part record of
+which streams have been seen: a deferred gate opens when the cache (or a binding
+default) supplies every stream in it, and the same values are delivered on that tick.
+
+Delivery now happens only for a gate that opens. Before this amendment, every tick
+refilled the batch with the cached gating streams of every pending job, opening or
+not. A deferred gate can stay closed indefinitely (the lookup table producer may be
+down) while its job is active, so refilling its streams on every tick would re-fire
+`set_context` on the primary part each time. Two consequences remain:
+
+- When the deferred gate opens on a later tick than the primary gate, context shared
+  by both parts (e.g. a motor position) is delivered to the primary part once more.
+- With no closed gate, the per-tick check reads nothing from the cache.

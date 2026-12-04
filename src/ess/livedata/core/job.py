@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from typing import Any, Protocol, runtime_checkable
 
@@ -88,6 +88,9 @@ class JobReply:
 
     job_id: JobId
     error_message: str | None = None
+    # The data reached the primary part but the deferred part failed on it. Not
+    # an error: the job still computes the outputs of its primary part.
+    warning_message: str | None = None
 
     @property
     def has_error(self) -> bool:
@@ -219,15 +222,15 @@ class ServiceStatus:
 
 
 def _add_time_coords(
-    data: sc.DataGroup, start_time: Timestamp | None, end_time: Timestamp | None
-) -> sc.DataGroup:
+    data: dict[str, Any], start_time: Timestamp | None, end_time: Timestamp | None
+) -> dict[str, Any]:
     """
-    Add start_time and time as 0-D coordinates to all DataArrays in a DataGroup.
+    Add start_time and time as 0-D coordinates to all DataArrays in ``data``.
 
-    ``time`` is the instant the value refers to — here, the job's latest
-    observation — and ``start_time`` says since when the value accumulated. The
-    dashboard buffers and plots against ``time`` and derives lag from it
-    (lag = current_time - time).
+    ``time`` is the instant the value refers to — here, the latest observation
+    of the :class:`JobPart` that computed it — and ``start_time`` says since
+    when the value accumulated. The dashboard buffers and plots against ``time``
+    and derives lag from it (lag = current_time - time).
 
     DataArrays already carrying ``start_time`` or ``time`` are skipped. One rule,
     two reasons:
@@ -244,7 +247,7 @@ def _add_time_coords(
     Raises
     ------
     ValueError
-        If the job has no time bounds. Every output must be stamped or the
+        If there are no time bounds. Every output must be stamped or the
         dashboard cannot buffer it, and a job finalizing before it accumulated
         any primary data is a scheduling fault rather than a state to paper over
         by emitting untimestamped data.
@@ -262,12 +265,79 @@ def _add_time_coords(
             return val
         return val.assign_coords(start_time=start_coord, time=time_coord)
 
-    return sc.DataGroup(
-        {
-            key: (maybe_add_coords(val) if isinstance(val, sc.DataArray) else val)
-            for key, val in data.items()
-        }
-    )
+    return {
+        key: (maybe_add_coords(val) if isinstance(val, sc.DataArray) else val)
+        for key, val in data.items()
+    }
+
+
+@dataclass(slots=True)
+class JobPart:
+    """A workflow running inside a :class:`Job` behind its own context gate.
+
+    A job has a *primary* part, and a *deferred* part if its factory returned a
+    :class:`~ess.livedata.workflows.workflow_factory.SplitWorkflow`. The
+    primary part gates the whole job (ADR 0002). The deferred part gates only
+    itself: it receives no data until the :class:`JobManager` opens its gate.
+    Each part tracks the time bounds of the primary data it accumulated and
+    stamps its own outputs with them, so the outputs of a deferred part start
+    when its gate opened.
+
+    Parameters
+    ----------
+    workflow:
+        The workflow the part runs.
+    gating_streams:
+        Context stream names whose value must be available before the part
+        receives data.
+    """
+
+    workflow: Workflow
+    gating_streams: set[str]
+    start_time: Timestamp | None = field(default=None, init=False)
+    end_time: Timestamp | None = field(default=None, init=False)
+
+    def accumulate(self, data: JobData, *, job_id: JobId) -> None:
+        """Accumulate ``data`` and extend the time bounds if it holds primary data."""
+        # Primary and aux data are both keyed by canonical stream name, which
+        # is exactly how the workflow's dynamic/context keys are keyed (aux
+        # roles are resolved at workflow construction). No remapping needed.
+        self.workflow.accumulate(
+            {**data.primary_data, **data.aux_data},
+            start_time=data.start_time,
+            end_time=data.end_time,
+        )
+        if not data.is_active():
+            return
+        if self.start_time is None:
+            self.start_time = data.start_time
+        elif data.end_time < self.start_time:
+            # A part cannot begin after its accumulation ends, so the latched
+            # start is provably wrong: it came from a batch anchored on a
+            # timestamp outside this stream's timeline (plausible_anchor has
+            # nothing to weigh a lone message against). The start is sticky,
+            # so without this it would pin that value -- and an inconsistent
+            # time pair on every result -- for the job's lifetime.
+            logger.warning(
+                'job_start_time_relatched',
+                job_id=str(job_id),
+                previous_start_time=str(self.start_time),
+                start_time=str(data.start_time),
+                end_time=str(data.end_time),
+            )
+            self.start_time = data.start_time
+        self.end_time = data.end_time
+
+    def finalize(self) -> dict[str, Any]:
+        """Finalize the workflow and stamp its outputs with this part's bounds."""
+        outputs = {str(key): val for key, val in self.workflow.finalize().items()}
+        return _add_time_coords(outputs, self.start_time, self.end_time)
+
+    def clear(self) -> None:
+        """Clear the accumulated state and the time bounds."""
+        self.workflow.clear()
+        self.start_time = None
+        self.end_time = None
 
 
 class Job:
@@ -276,10 +346,10 @@ class Job:
         *,
         job_id: JobId,
         workflow_id: WorkflowId,
-        workflow: Workflow,
+        primary: JobPart,
         source_names: list[str],
         input_streams: set[str],
-        gating_streams: set[str],
+        deferred: JobPart | None = None,
         context_defaults: dict[str, Any] | None = None,
         reset_on_run_transition: bool = True,
         supports_reset: bool = True,
@@ -293,22 +363,23 @@ class Job:
             The unique identifier for this job.
         workflow_id:
             The identifier of the workflow this job is running.
-        workflow:
-            The Workflow instance that will process data for this job.
+        primary:
+            The primary part. Its gating streams gate the job (ADR 0002), and
+            its time bounds are the job's.
         source_names:
             The names of the primary data sources for this job.
         input_streams:
             Canonical stream names of every non-primary input the job subscribes
             to (see :attr:`input_stream_names`) — user-selected ``AuxSources``
-            and framework-routed ``ContextBinding`` wire streams alike. Incoming
-            data already arrives keyed by stream name — the same key the
-            workflow expects, so :meth:`add` needs no remapping. The role→stream
-            mapping is consumed at workflow construction; only the names matter
-            here.
-        gating_streams:
-            Subset of ``input_streams`` whose value must be available before the
-            workflow runs. The :class:`JobManager` gates the job on these per
-            ADR 0002.
+            and framework-routed ``ContextBinding`` wire streams alike, and the
+            gating streams of both parts. Incoming data already arrives keyed by
+            stream name — the same key the workflow expects, so :meth:`add`
+            needs no remapping. The role→stream mapping is consumed at workflow
+            construction; only the names matter here.
+        deferred:
+            The deferred part, if any. It receives data only after
+            :meth:`open_deferred`. Its outputs must not share names with the
+            primary part's.
         context_defaults:
             ``{stream name: value}`` for the gating streams whose absence is a
             representable state, from
@@ -324,14 +395,13 @@ class Job:
         """
         self._job_id = job_id
         self._workflow_id = workflow_id
-        self._workflow = workflow
-        self._start_time: Timestamp | None = None
-        self._end_time: Timestamp | None = None
+        self._primary = primary
+        self._deferred = deferred
+        self._deferred_open = False
         self._source_names = source_names
         self._reset_on_run_transition = reset_on_run_transition
         self._supports_reset = supports_reset
         self._input_streams: set[str] = input_streams
-        self._gating_streams: set[str] = gating_streams
         self._context_defaults: dict[str, Any] = context_defaults or {}
 
     @property
@@ -344,11 +414,13 @@ class Job:
 
     @property
     def start_time(self) -> Timestamp | None:
-        return self._start_time
+        """Start of the primary part's accumulation."""
+        return self._primary.start_time
 
     @property
     def end_time(self) -> Timestamp | None:
-        return self._end_time
+        """End of the primary part's accumulation."""
+        return self._primary.end_time
 
     @property
     def source_names(self) -> list[str]:
@@ -363,16 +435,38 @@ class Job:
     def gating_streams(self) -> set[str]:
         """Context stream names whose value must be available before running.
 
-        See :meth:`missing_context` and
+        These gate the primary part, and with it the job. See
+        :meth:`missing_context` and
         :doc:`/developer/adr/0002-context-stream-gating-at-jobmanager`.
         """
-        return self._gating_streams
+        return self._primary.gating_streams
+
+    @property
+    def deferred_gate_closed(self) -> bool:
+        """The job has a deferred part whose gate has not opened yet."""
+        return self._deferred is not None and not self._deferred_open
+
+    @property
+    def deferred_gating_streams(self) -> set[str]:
+        """Context stream names gating the deferred part; empty without one."""
+        return self._deferred.gating_streams if self._deferred is not None else set()
+
+    def open_deferred(self) -> None:
+        """Deliver data to the deferred part from the next :meth:`add` on.
+
+        One-way: :meth:`reset` leaves the gate open, as the context cache that
+        opened it only grows.
+        """
+        if self._deferred is None:
+            raise ValueError(f"Job {self._job_id} has no deferred part.")
+        self._deferred_open = True
 
     @property
     def context_defaults(self) -> dict[str, Any]:
         """Cold-start values for gating streams whose absence is representable.
 
-        See :attr:`~ess.livedata.config.stream.ContextBinding.default`.
+        Cover the gating streams of both parts. See
+        :attr:`~ess.livedata.config.stream.ContextBinding.default`.
         """
         return self._context_defaults
 
@@ -390,7 +484,7 @@ class Job:
         accumulate over time) is not in this set and does not gate.
         See :doc:`/developer/adr/0002-context-stream-gating-at-jobmanager`.
         """
-        return self._gating_streams - available
+        return self.gating_streams - available
 
     @property
     def reset_on_run_transition(self) -> bool:
@@ -400,41 +494,31 @@ class Job:
     def supports_reset(self) -> bool:
         return self._supports_reset
 
+    @property
+    def _open_deferred(self) -> JobPart | None:
+        return self._deferred if self._deferred_open else None
+
     def add(self, data: JobData) -> JobReply:
+        """Accumulate ``data`` into the primary part and, if open, the deferred part.
+
+        A failure of the primary part is an error and keeps the deferred part
+        from seeing the data. A failure of the deferred part is a warning: the
+        primary part accepted the data and the job can still finalize it.
+        """
         try:
-            # Primary and aux data are both keyed by canonical stream name, which
-            # is exactly how the workflow's dynamic/context keys are keyed (aux
-            # roles are resolved at workflow construction). No remapping needed.
-            self._workflow.accumulate(
-                {**data.primary_data, **data.aux_data},
-                start_time=data.start_time,
-                end_time=data.end_time,
-            )
-            if data.is_active():
-                if self._start_time is None:
-                    self._start_time = data.start_time
-                elif data.end_time < self._start_time:
-                    # A job cannot begin after its accumulation ends, so the
-                    # latched start is provably wrong: it came from a batch
-                    # anchored on a timestamp outside this stream's timeline
-                    # (plausible_anchor has nothing to weigh a lone message
-                    # against). The start is sticky, so without this it would
-                    # pin that value -- and an inconsistent time pair on every
-                    # result -- for the job's lifetime.
-                    logger.warning(
-                        'job_start_time_relatched',
-                        job_id=str(self._job_id),
-                        previous_start_time=str(self._start_time),
-                        start_time=str(data.start_time),
-                        end_time=str(data.end_time),
-                    )
-                    self._start_time = data.start_time
-                self._end_time = data.end_time
-            return JobReply(job_id=self._job_id)
+            self._primary.accumulate(data, job_id=self._job_id)
         except Exception:
             tb = traceback.format_exc()
             message = f"Job failed to process latest data.\n\n{tb}"
             return JobReply(job_id=self._job_id, error_message=message)
+        if (deferred := self._open_deferred) is not None:
+            try:
+                deferred.accumulate(data, job_id=self._job_id)
+            except Exception:
+                tb = traceback.format_exc()
+                message = f"Deferred part failed to process latest data.\n\n{tb}"
+                return JobReply(job_id=self._job_id, warning_message=message)
+        return JobReply(job_id=self._job_id)
 
     def process(
         self, data: JobData, *, finalize: bool = False
@@ -459,27 +543,46 @@ class Job:
         return reply, result
 
     def get(self) -> JobResult:
+        """Finalize and merge the outputs of the primary and the open deferred part.
+
+        A deferred part that has not accumulated primary data since its gate
+        opened (or since a reset) contributes no outputs. Its failure is
+        reported as a warning, alongside the primary part's outputs. Output
+        names shared by both parts are a programming error and fail the result.
+        """
         try:
-            raw_result = self._workflow.finalize()
-            none_keys = [str(key) for key, val in raw_result.items() if val is None]
-            valid_items = {
-                str(key): val for key, val in raw_result.items() if val is not None
-            }
-            warning_message = None
-            if none_keys:
-                warning_message = (
+            outputs = self._primary.finalize()
+            warnings = []
+            deferred = self._open_deferred
+            if deferred is not None and deferred.start_time is not None:
+                try:
+                    deferred_outputs = deferred.finalize()
+                except Exception:
+                    tb = traceback.format_exc()
+                    warnings.append(f"Deferred part failed to compute result.\n\n{tb}")
+                else:
+                    if shared := outputs.keys() & deferred_outputs.keys():
+                        raise ValueError(
+                            "Primary and deferred part both produce output(s): "
+                            f"{', '.join(sorted(shared))}"
+                        )
+                    outputs.update(deferred_outputs)
+            if none_keys := [key for key, val in outputs.items() if val is None]:
+                warnings.insert(
+                    0,
                     f"Workflow returned None for output(s): {', '.join(none_keys)}. "
-                    "These outputs were excluded from the result."
+                    "These outputs were excluded from the result.",
                 )
-            data = sc.DataGroup(valid_items)
-            data = _add_time_coords(data, self.start_time, self.end_time)
+            data = sc.DataGroup(
+                {key: val for key, val in outputs.items() if val is not None}
+            )
             return JobResult(
                 job_id=self._job_id,
                 workflow_id=self._workflow_id,
                 start_time=self.start_time,
                 end_time=self.end_time,
                 data=data,
-                warning_message=warning_message,
+                warning_message='\n\n'.join(warnings) or None,
             )
         except Exception:
             tb = traceback.format_exc()
@@ -493,7 +596,10 @@ class Job:
             )
 
     def reset(self) -> None:
-        """Reset the workflow for this job."""
-        self._workflow.clear()
-        self._start_time = None
-        self._end_time = None
+        """Clear the accumulated state of every part.
+
+        An open deferred gate stays open, as the primary part stays active.
+        """
+        self._primary.clear()
+        if self._deferred is not None:
+            self._deferred.clear()

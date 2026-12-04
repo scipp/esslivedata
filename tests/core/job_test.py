@@ -8,7 +8,7 @@ import pytest
 import scipp as sc
 
 from ess.livedata.config.workflow_spec import JobSchedule, WorkflowId
-from ess.livedata.core.job import Job, JobData, JobId, JobResult
+from ess.livedata.core.job import Job, JobData, JobId, JobPart, JobResult
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.workflows.workflow_factory import Workflow
 
@@ -114,6 +114,23 @@ class FakeProcessor(Workflow):
         self.accumulate_calls.clear()
 
 
+class NamedOutputProcessor(FakeProcessor):
+    """Fake workflow publishing the sum of one input stream under a fixed name.
+
+    Two of them with different output names stand in for the parts of a split
+    workflow, whose outputs must not clash.
+    """
+
+    def __init__(self, *, source: str, output: str) -> None:
+        super().__init__()
+        self._source = source
+        self._output = output
+
+    def finalize(self) -> dict[str, Any]:
+        data = super().finalize()
+        return {self._output: data[self._source]} if self._source in data else {}
+
+
 @pytest.fixture
 def fake_processor():
     return FakeProcessor()
@@ -134,10 +151,9 @@ def sample_job(fake_processor: FakeProcessor, sample_workflow_id: WorkflowId):
     return Job(
         job_id=job_id,
         workflow_id=sample_workflow_id,
-        workflow=fake_processor,
+        primary=JobPart(workflow=fake_processor, gating_streams=set()),
         source_names=["test_source"],
         input_streams={"aux_source"},
-        gating_streams=set(),
     )
 
 
@@ -352,10 +368,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         # Make processor fail
@@ -380,10 +395,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         data = JobData(
@@ -431,10 +445,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         # Set up processor to return a DataArray
@@ -472,10 +485,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         # Set up processor to return DataArrays: one with existing time coords,
@@ -523,10 +535,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         # Timeseries-like output: data indexed by wall-clock timestamps
@@ -564,10 +575,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         fake_processor.data = {
@@ -605,10 +615,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
         fake_processor.data = {
             "output": sc.DataArray(data=sc.array(dims=["x"], values=[1, 2, 3]))
@@ -630,10 +639,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         # Add some data successfully
@@ -667,10 +675,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         # Add some data successfully
@@ -719,10 +726,9 @@ class TestJob:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["test_source"],
             input_streams=set(),
-            gating_streams=set(),
         )
         data = JobData(
             start_time=Timestamp.from_ns(100),
@@ -757,10 +763,9 @@ class TestJobAuxSourceMapping:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["detector1"],
             input_streams={"monitor1", "monitor2"},
-            gating_streams=set(),
         )
 
         data = JobData(
@@ -791,10 +796,9 @@ class TestJobAuxSourceMapping:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["detector1"],
             input_streams={"monitor1", "monitor2"},
-            gating_streams=set(),
         )
 
         assert job.input_stream_names == {"monitor1", "monitor2"}
@@ -807,10 +811,9 @@ class TestJobAuxSourceMapping:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["detector1"],
             input_streams=set(),
-            gating_streams=set(),
         )
 
         assert job.input_stream_names == set()
@@ -834,10 +837,9 @@ class TestJobAuxSourceMapping:
         job = Job(
             job_id=job_id,
             workflow_id=sample_workflow_id,
-            workflow=fake_processor,
+            primary=JobPart(workflow=fake_processor, gating_streams=set()),
             source_names=["detector1"],
             input_streams={"monitor1", "monitor2"},
-            gating_streams=set(),
         )
 
         # Send data with only one of the two aux streams.
@@ -853,3 +855,155 @@ class TestJobAuxSourceMapping:
         accumulated = fake_processor.accumulate_calls[0]
         assert accumulated["monitor1"] == sc.scalar(10.0)
         assert "monitor2" not in accumulated
+
+
+def _batch(start: int, value: float = 1.0) -> JobData:
+    return JobData(
+        start_time=Timestamp.from_ns(start),
+        end_time=Timestamp.from_ns(start + 100),
+        primary_data={"src": sc.DataArray(sc.scalar(value))},
+        aux_data={},
+    )
+
+
+class TestJobWithDeferredPart:
+    """A job's deferred part receives data only once its gate is open."""
+
+    @pytest.fixture
+    def primary(self) -> NamedOutputProcessor:
+        return NamedOutputProcessor(source="src", output="toa")
+
+    @pytest.fixture
+    def deferred(self) -> NamedOutputProcessor:
+        return NamedOutputProcessor(source="src", output="wavelength")
+
+    @pytest.fixture
+    def job(
+        self,
+        primary: NamedOutputProcessor,
+        deferred: NamedOutputProcessor,
+        sample_workflow_id: WorkflowId,
+    ) -> Job:
+        return Job(
+            job_id=JobId(source_name="src", job_number=uuid.uuid4()),
+            workflow_id=sample_workflow_id,
+            primary=JobPart(workflow=primary, gating_streams=set()),
+            deferred=JobPart(workflow=deferred, gating_streams={"lut"}),
+            source_names=["src"],
+            input_streams={"lut"},
+        )
+
+    def test_closed_deferred_part_receives_nothing_and_publishes_nothing(
+        self, job: Job, deferred: NamedOutputProcessor
+    ) -> None:
+        reply, result = job.process(_batch(100))
+
+        assert not reply.has_error
+        assert set(result.data) == {"toa"}
+        assert result.warning_message is None
+        assert deferred.accumulate_calls == []
+        assert job.deferred_gate_closed
+
+    def test_open_deferred_part_outputs_start_when_it_opened(self, job: Job) -> None:
+        job.process(_batch(100))
+        job.open_deferred()
+
+        _, result = job.process(_batch(200))
+
+        assert set(result.data) == {"toa", "wavelength"}
+        toa = result.data["toa"]
+        wavelength = result.data["wavelength"]
+        assert toa.coords["start_time"] == Timestamp.from_ns(100).to_scipp()
+        assert wavelength.coords["start_time"] == Timestamp.from_ns(200).to_scipp()
+        assert toa.coords["time"] == wavelength.coords["time"]
+        assert result.start_time == Timestamp.from_ns(100)
+        assert not job.deferred_gate_closed
+
+    def test_deferred_part_without_data_since_opening_publishes_nothing(
+        self, job: Job
+    ) -> None:
+        job.process(_batch(100))
+        job.open_deferred()
+
+        result = job.get()
+
+        assert result.error_message is None
+        assert set(result.data) == {"toa"}
+
+    def test_deferred_accumulate_failure_is_a_warning(
+        self, job: Job, deferred: NamedOutputProcessor
+    ) -> None:
+        job.open_deferred()
+        deferred.should_fail_accumulate = True
+
+        reply, result = job.process(_batch(100))
+
+        assert not reply.has_error
+        assert "Deferred part failed to process" in reply.warning_message
+        assert set(result.data) == {"toa"}
+
+    def test_deferred_finalize_failure_is_a_warning(
+        self, job: Job, deferred: NamedOutputProcessor
+    ) -> None:
+        job.open_deferred()
+        deferred.should_fail_finalize = True
+
+        _, result = job.process(_batch(100))
+
+        assert result.error_message is None
+        assert set(result.data) == {"toa"}
+        assert "Deferred part failed to compute result" in result.warning_message
+
+    def test_primary_accumulate_failure_skips_the_deferred_part(
+        self, job: Job, primary: NamedOutputProcessor, deferred: NamedOutputProcessor
+    ) -> None:
+        job.open_deferred()
+        primary.should_fail_accumulate = True
+
+        reply, result = job.process(_batch(100))
+
+        assert reply.has_error
+        assert result is None
+        assert deferred.accumulate_calls == []
+
+    def test_shared_output_name_fails_the_result(
+        self, primary: NamedOutputProcessor, sample_workflow_id: WorkflowId
+    ) -> None:
+        clashing = NamedOutputProcessor(source="src", output="toa")
+        job = Job(
+            job_id=JobId(source_name="src", job_number=uuid.uuid4()),
+            workflow_id=sample_workflow_id,
+            primary=JobPart(workflow=primary, gating_streams=set()),
+            deferred=JobPart(workflow=clashing, gating_streams=set()),
+            source_names=["src"],
+            input_streams=set(),
+        )
+        job.open_deferred()
+
+        _, result = job.process(_batch(100))
+
+        assert result.data is None
+        assert "both produce output(s): toa" in result.error_message
+
+    def test_reset_clears_both_parts_and_keeps_the_gate_open(
+        self, job: Job, primary: NamedOutputProcessor, deferred: NamedOutputProcessor
+    ) -> None:
+        job.open_deferred()
+        job.process(_batch(100, value=5.0))
+
+        job.reset()
+        _, result = job.process(_batch(300, value=1.0))
+
+        assert (primary.clear_calls, deferred.clear_calls) == (1, 1)
+        assert not job.deferred_gate_closed
+        for name in ("toa", "wavelength"):
+            assert sc.identical(result.data[name].data, sc.scalar(1.0))
+            assert (
+                result.data[name].coords["start_time"]
+                == Timestamp.from_ns(300).to_scipp()
+            )
+
+    def test_open_deferred_without_deferred_part_raises(self, sample_job: Job) -> None:
+        assert not sample_job.deferred_gate_closed
+        with pytest.raises(ValueError, match="no deferred part"):
+            sample_job.open_deferred()

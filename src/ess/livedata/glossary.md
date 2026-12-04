@@ -56,7 +56,17 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   to start a job. Conflates "configure" and "start"; the split was considered
   and dropped, see the `WorkflowConfig` docstring.
 - **Job** — a running instance of a workflow, bound to a `JobId` and its input
-  streams (`core/job.py`).
+  streams (`core/job.py`). Runs one or two job parts.
+- **Job part** — one workflow inside a job, with its own context gate and its
+  own time bounds (`JobPart` in `core/job.py`). Every job has a *primary* part,
+  which gates the job. A job built from a `SplitWorkflow` also has a *deferred*
+  part, which receives no data until its own gate opens, so the primary part's
+  outputs never wait for it. The job merges the outputs of both parts under its
+  `JobId` (ADR 0002, amendment 2026-12-04).
+- **SplitWorkflow** — what a factory returns instead of a single `Workflow` to
+  run a job with a primary and a deferred part
+  (`workflows/workflow_factory.py`). The two workflows have disjoint output
+  names.
 - **JobNumber** — a `uuid.UUID` minted per commit; the persistent identity
   component of a job and the generation marker (ADR 0007/0008).
 - **JobId** — `(source_name, job_number)`; string form `source_name/job_number`.
@@ -83,7 +93,8 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
 - **Windowing** — the user-facing window-mode selector
   (`since_start`/`per_update`) resolved against a view to pick the backing
   field. Derived from `Temporality`, never declared alongside it
-  (`WorkflowSpec.field_for`, `WorkflowSpec.windowing_options`).
+  (`WorkflowSpec.field_for`, `WorkflowSpec.windowing_options`). A view of a
+  quantity along a *spectral axis* resolves by both selections.
 
 ### Data kinds and services
 
@@ -124,8 +135,13 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   (`DETECTOR_PIXELS_COORD` in `config/roi_names.py`). The dashboard can divide
   by it to show counts per detector pixel.
 - **Spectral axis** — the time-of-arrival or wavelength axis along which monitor
-  and detector-view workflows histogram events (`SPECTRAL_DIMS` in
-  `config/spectral_coords.py`).
+  and detector-view workflows histogram events (`SpectralAxis`, with dims
+  `SPECTRAL_DIM`, in `config/spectral_coords.py`). An output field that depends
+  on it declares which one via `Annotated`, like its `Temporality`; fields
+  without the annotation do not depend on it. A view resolves to a field by
+  `Windowing` and spectral axis together, and its fields cover every pair of
+  the two (`WorkflowSpec.field_for`, `WorkflowSpec.spectral_axis_options`).
+  The dashboard selects the axis per plot.
 - **Spectral range coords** — scalar coords `spectral_range_low` and
   `spectral_range_high` on outputs summed over the spectral axis (images,
   totals, Σ ROI): the interval that was summed. It spans whole bins, those
@@ -210,7 +226,9 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   gate opens on the first tick with that value instead of waiting for a
   producer.
 - **Gating** — holding a job in `pending_context` until all its gating (context)
-  streams have a value (ADR 0002).
+  streams have a value (ADR 0002). These are the gating streams of the primary
+  job part. A deferred part has its own gate: until it opens, the job is active
+  and its status carries a warning naming the missing streams.
 - **ContextBinding** — declaration mapping a context stream to a Sciline
   workflow key for given dependent sources (`config/stream.py`, ADR 0003).
   Required where the stream filling a key varies per source, or where a stream
@@ -241,6 +259,9 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   time-window flavor of an output field (`since_start`/`per_update`) is
   `Windowing`, not a role, and how its values relate to time is `Temporality`
   (`config/workflow_spec.py`).
+- **primary** — (1) *primary data*: the job's `source_names` streams, which
+  trigger computation; (2) the *primary job part*, which gates the job, as
+  opposed to the deferred part. Qualify when ambiguity is possible.
 - **stream** — (1) a Kafka/internal data stream (`StreamId`); (2) a dashboard
   subscriber pipeline (`StreamManager.make_stream`); (3) an
   `hv.streams.Pipe` per-session channel. Sense (1) is the default; qualify

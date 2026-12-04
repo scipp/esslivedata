@@ -34,6 +34,28 @@ class Workflow(Protocol):
     def clear(self) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class SplitWorkflow:
+    """Two workflows a factory returns to run as one job, each behind its own gate.
+
+    A factory returns this instead of a single :class:`Workflow` when some
+    outputs must not wait for a context stream that others need. The job gates
+    on the context of ``primary`` as for a single workflow. ``deferred`` waits
+    for its own context and receives no data until then, so the outputs of
+    ``primary`` never wait for it (see the 2026-12-04 amendment of ADR 0002).
+
+    The two workflows must produce disjoint output names: the job merges their
+    results into one.
+    """
+
+    primary: Workflow
+    deferred: Workflow
+
+
+WorkflowFactoryFn = Callable[..., Workflow | SplitWorkflow]
+"""A factory attached to a registered spec (see :meth:`SpecHandle.attach_factory`)."""
+
+
 @runtime_checkable
 class SupportsContext(Protocol):
     """A :class:`Workflow` realized after creation with routing-resolved bindings.
@@ -79,7 +101,7 @@ class WorkflowRegistration:
 
     spec: WorkflowSpec
     service: str
-    factory: Callable[..., Workflow] | None = None
+    factory: WorkflowFactoryFn | None = None
     context_bindings: tuple[ContextBinding, ...] = ()
 
 
@@ -103,7 +125,7 @@ class SpecHandle:
 
     def attach_factory(
         self,
-    ) -> Callable[[Callable[..., Workflow]], Callable[..., Workflow]]:
+    ) -> Callable[[WorkflowFactoryFn], WorkflowFactoryFn]:
         """Decorator to attach factory implementation to this spec."""
         return self._factory.attach_factory(self.workflow_id)
 
@@ -228,7 +250,7 @@ class WorkflowFactory(Mapping[WorkflowId, WorkflowSpec]):
 
     def attach_factory(
         self, workflow_id: WorkflowId
-    ) -> Callable[[Callable[..., Workflow]], Callable[..., Workflow]]:
+    ) -> Callable[[WorkflowFactoryFn], WorkflowFactoryFn]:
         """
         Decorator to attach factory to a previously registered spec.
 
@@ -252,7 +274,7 @@ class WorkflowFactory(Mapping[WorkflowId, WorkflowSpec]):
 
         spec = self._registrations[workflow_id].spec
 
-        def decorator(factory: Callable[..., Workflow]) -> Callable[..., Workflow]:
+        def decorator(factory: WorkflowFactoryFn) -> WorkflowFactoryFn:
             # Validate params type hint matches spec
             # Use get_type_hints to resolve forward references, in case we used
             # `from __future__ import annotations`.
@@ -331,9 +353,12 @@ class WorkflowFactory(Mapping[WorkflowId, WorkflowSpec]):
         context_keys: dict[str, Any] | None = None,
         transform_streams: Mapping[str, str] | None = None,
         offered_context_streams: Mapping[Any, str] | None = None,
-    ) -> Workflow:
+    ) -> Workflow | SplitWorkflow:
         """
         Create a workflow instance using the registered factory.
+
+        A factory returning a :class:`SplitWorkflow` gets both of its workflows
+        built with the same bindings.
 
         Parameters
         ----------
@@ -407,23 +432,31 @@ class WorkflowFactory(Mapping[WorkflowId, WorkflowSpec]):
         if 'aux_source_names' in sig.parameters:
             kwargs['aux_source_names'] = aux_source_names or {}
 
-        workflow = factory(**kwargs) if kwargs else factory()
+        created = factory(**kwargs) if kwargs else factory()
+        parts = (
+            (created.primary, created.deferred)
+            if isinstance(created, SplitWorkflow)
+            else (created,)
+        )
 
         # Context bindings are injected after creation rather than threaded
         # through the factory signature: whether a workflow consumes context is
         # a property of the produced workflow, not of the factory. Eagerly
         # ``build()`` here so graph validation and precompute happen at job
-        # creation (we pay the startup cost now).
-        if isinstance(workflow, SupportsContext):
-            workflow.build(
-                context_keys=context_keys,
-                transform_streams=transform_streams,
-                offered_context_streams=offered_context_streams,
-            )
-        elif context_keys:
-            raise TypeError(
-                f"Workflow '{workflow_id}' resolved context bindings "
-                f"{sorted(context_keys)} but the produced workflow "
-                f"{type(workflow).__name__} does not consume context."
-            )
-        return workflow
+        # creation (we pay the startup cost now). Both parts of a split
+        # workflow get the same bindings; each reads off its own graph which
+        # offered and motor streams it needs.
+        for workflow in parts:
+            if isinstance(workflow, SupportsContext):
+                workflow.build(
+                    context_keys=context_keys,
+                    transform_streams=transform_streams,
+                    offered_context_streams=offered_context_streams,
+                )
+            elif context_keys:
+                raise TypeError(
+                    f"Workflow '{workflow_id}' resolved context bindings "
+                    f"{sorted(context_keys)} but the produced workflow "
+                    f"{type(workflow).__name__} does not consume context."
+                )
+        return created

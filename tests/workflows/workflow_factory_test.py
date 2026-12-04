@@ -17,7 +17,7 @@ from ess.livedata.config.workflow_spec import (
     WorkflowId,
     WorkflowSpec,
 )
-from ess.livedata.workflows.workflow_factory import WorkflowFactory
+from ess.livedata.workflows.workflow_factory import SplitWorkflow, WorkflowFactory
 
 
 class MyParams(BaseModel):
@@ -1093,6 +1093,45 @@ class TestContextKeyInjection:
 
     def test_context_keys_on_non_context_workflow_raises(self) -> None:
         factory, workflow_id = self._register(make_dummy_workflow)
+        with pytest.raises(TypeError, match='does not consume context'):
+            factory.create(
+                source_name='any',
+                config=self._config(workflow_id),
+                params=factory.validate_params(self._config(workflow_id)),
+                context_keys={'rot': _CtxKey},
+            )
+
+    def test_both_parts_of_a_split_workflow_built_with_the_same_bindings(
+        self,
+    ) -> None:
+        split = SplitWorkflow(
+            primary=FakeContextWorkflow(), deferred=FakeContextWorkflow()
+        )
+        factory, workflow_id = self._register(lambda: split)
+        config = self._config(workflow_id)
+
+        created = factory.create(
+            source_name='any',
+            config=config,
+            params=factory.validate_params(config),
+            context_keys={'rot': _CtxKey},
+            transform_streams={'/entry/rot': 'rot_motor'},
+            offered_context_streams={_OtherCtxKey: 'lut'},
+        )
+
+        assert created is split
+        for part in (split.primary, split.deferred):
+            assert part.built is True
+            assert part.context_keys == {'rot': _CtxKey}
+            assert part.transform_streams == {'/entry/rot': 'rot_motor'}
+            assert part.offered_context_streams == {_OtherCtxKey: 'lut'}
+
+    def test_context_keys_on_non_context_part_raises(self) -> None:
+        factory, workflow_id = self._register(
+            lambda: SplitWorkflow(
+                primary=FakeContextWorkflow(), deferred=make_dummy_workflow()
+            )
+        )
         with pytest.raises(TypeError, match='does not consume context'):
             factory.create(
                 source_name='any',

@@ -18,7 +18,7 @@ from ess.livedata.config.models import (
 )
 from ess.livedata.config.roi_names import roi_stream_name
 from ess.livedata.config.workflow_spec import JobId, WorkflowId
-from ess.livedata.core.job import Job, JobData
+from ess.livedata.core.job import Job, JobData, JobPart
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.parameter_models import TimeUnit, TOARange
 from ess.livedata.workflows.detector_view.data_source import DetectorNumberSource
@@ -546,10 +546,9 @@ class TestROIDeliveryViaJob:
         job = Job(
             job_id=job_id,
             workflow_id=workflow_id,
-            workflow=workflow,
+            primary=JobPart(workflow=workflow, gating_streams=set()),
             source_names=['detector'],
             input_streams=set(context_keys),
-            gating_streams=set(),
         )
 
         events = make_fake_nexus_detector_data(

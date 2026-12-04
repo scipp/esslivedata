@@ -23,9 +23,13 @@ from ess.livedata.config.workflow_spec import (
     WorkflowId,
     WorkflowSpec,
 )
-from ess.livedata.workflows.workflow_factory import SupportsContext
+from ess.livedata.workflows.workflow_factory import (
+    SplitWorkflow,
+    SupportsContext,
+    Workflow,
+)
 
-from .job import Job, JobData, JobReply, JobResult, JobState, JobStatus
+from .job import Job, JobData, JobPart, JobReply, JobResult, JobState, JobStatus
 from .log_throttle import LogThrottle
 from .message import RunStart, RunStop, StreamId, StreamKind
 from .timestamp import Timestamp
@@ -150,6 +154,10 @@ class JobFactory:
         they populate the job's ``context_keys`` (wired into ``set_context``)
         and ``gating_streams`` (the JobManager gates the job until each is
         available; see ADR 0002).
+
+        A factory returning a :class:`SplitWorkflow` yields a job with a
+        deferred part. Each part gates on the bound streams plus the streams
+        its own graph requests.
         """
         workflow_id = config.identifier
         if workflow_id is None:
@@ -180,7 +188,7 @@ class JobFactory:
         aux_streams = {**rendered_aux_names, **{name: name for name in context_keys}}
 
         # Note that this initializes the job immediately, i.e., we pay startup cost now.
-        stream_processor = factory.create(
+        created = factory.create(
             source_name=job_id.source_name,
             config=config,
             params=params,
@@ -189,31 +197,46 @@ class JobFactory:
             transform_streams=self._instrument.transform_streams,
             offered_context_streams=self._instrument.offered_context_streams,
         )
-        # Offered context streams reach every job; only the built graph knows
-        # which of them it asks for, so that half of the gate is read back off
-        # the workflow rather than predicted here (ADR 0010).
-        requested_streams = (
-            set(stream_processor.requested_context_streams)
-            if isinstance(stream_processor, SupportsContext)
-            else set()
+        bound_gate = self._instrument.bound_gating_streams(
+            workflow_id, job_id.source_name
         )
-        gating_streams = (
-            self._instrument.bound_gating_streams(workflow_id, job_id.source_name)
-            | requested_streams
-        )
+        if isinstance(created, SplitWorkflow):
+            primary = _gated_part(created.primary, bound_gate)
+            deferred = _gated_part(created.deferred, bound_gate)
+            gating_streams = primary.gating_streams | deferred.gating_streams
+        else:
+            primary = _gated_part(created, bound_gate)
+            deferred = None
+            gating_streams = primary.gating_streams
         return Job(
             job_id=job_id,
             workflow_id=workflow_id,
-            workflow=stream_processor,
+            primary=primary,
             source_names=[job_id.source_name],
-            input_streams=set(aux_streams.values()) | requested_streams,
-            gating_streams=gating_streams,
+            input_streams=set(aux_streams.values()) | gating_streams,
+            deferred=deferred,
             context_defaults=self._instrument.bound_context_defaults(
                 workflow_id, job_id.source_name
             ),
             reset_on_run_transition=workflow_spec.reset_on_run_transition,
             supports_reset=workflow_spec.supports_reset,
         )
+
+
+def _gated_part(workflow: Workflow, bound_gate: set[str]) -> JobPart:
+    """Pair a built workflow with its gate: the bound streams plus those it requests.
+
+    Offered context streams reach every job; only the built graph knows which
+    of them it asks for, so that half of the gate is read back off the workflow
+    rather than predicted (ADR 0010). Each part of a split workflow thereby
+    gates on exactly the context its own graph consumes.
+    """
+    requested = (
+        workflow.requested_context_streams
+        if isinstance(workflow, SupportsContext)
+        else frozenset()
+    )
+    return JobPart(workflow=workflow, gating_streams=bound_gate | requested)
 
 
 class JobPhase(StrEnum):
@@ -256,6 +279,9 @@ class _JobRecord:
     finishing: bool = False
     error_message: str | None = None
     warning_message: str | None = None
+    # Missing context of a deferred part whose gate is closed. Kept apart from
+    # warning_message, which every push result sets or clears.
+    deferred_wait_message: str | None = None
     # Received primary data since the last successful compute_results.
     has_primary_data: bool = False
     # The last finalize failed and the job has accepted no data since. Finalize
@@ -284,9 +310,15 @@ class _JobRecord:
             return JobState.pending_context
         if self.error_message is not None:
             return JobState.error
-        if self.warning_message is not None:
+        if self.reported_warning is not None:
             return JobState.warning
         return JobState.active
+
+    @property
+    def reported_warning(self) -> str | None:
+        """The processing warning and the deferred-part wait, as one message."""
+        messages = [m for m in (self.warning_message, self.deferred_wait_message) if m]
+        return '\n\n'.join(messages) or None
 
     def to_status(self) -> JobStatus:
         """Render the wire-facing status for this job."""
@@ -295,7 +327,7 @@ class _JobRecord:
             workflow_id=self.job.workflow_id,
             state=self.state,
             error_message=self.error_message,
-            warning_message=self.warning_message,
+            warning_message=self.reported_warning,
             start_time=self.job.start_time,
             end_time=self.job.end_time,
         )
@@ -387,6 +419,16 @@ class JobManager:
         record.warning_message = None
         logger.info(
             "job_activated", job_id=str(job_id), workflow_id=str(record.job.workflow_id)
+        )
+
+    def _open_deferred_part(self, record: _JobRecord) -> None:
+        """Start feeding the deferred part of an active job, dropping its wait."""
+        record.job.open_deferred()
+        record.deferred_wait_message = None
+        logger.info(
+            "job_deferred_part_opened",
+            job_id=str(record.job.job_id),
+            workflow_id=str(record.job.workflow_id),
         )
 
     def _advance_to_time(self, start_time: Timestamp, end_time: Timestamp) -> None:
@@ -642,59 +684,63 @@ class JobManager:
         return all_replies, all_results
 
     def _open_context_gates(self, data: WorkflowData) -> None:
-        """Refill cached context into ``data`` and graduate complete pending jobs.
+        """Open the context gates whose streams all have a value.
 
-        The preprocessor's context cache (``context_reader``) says which
-        context streams have a value: ``data`` is enriched from it for every
-        gating stream still absent from the batch, then from
-        :attr:`Job.context_defaults` for what the cache could not supply, and a
-        job graduates to active (:meth:`_activate_pending_job`) exactly when
-        all its gating streams are present afterwards. Because gate opening and
-        value delivery read the same dict, the gate-opening batch structurally
-        carries every context value the job needs — a gate cannot open without
-        its values being deliverable to ``set_context``. A job still missing
-        context keeps an up-to-date pending-context warning.
+        Covers the gate of every pending-context job and the gate of every
+        deferred part still closed in an active job, including a job activated
+        on this tick. The preprocessor's context cache (``context_reader``)
+        says which context streams have a value, and :attr:`Job.context_defaults`
+        stands in for what the cache cannot supply. A gate opens exactly when
+        all its streams are then available, and its values are delivered into
+        ``data`` on that tick (:func:`_fill_gate`). Because gate opening and
+        value delivery read the same values, the gate-opening batch
+        structurally carries every context value the part needs — a gate
+        cannot open without its values being deliverable to ``set_context``.
+        A gate still closed gets an up-to-date warning: the pending-context
+        warning for the job, the deferred-wait message for a deferred part.
 
         The cache holds every context value ever received, so availability is
         sticky across ticks (a motor position published once stays available)
-        and graduation is one-way: an active job has left the gate for good
-        and is never re-checked here. Steady-state active jobs get no refill —
-        re-presenting cached context every tick would re-fire ``set_context``
-        and force eager downstream recompute on unchanged values.
+        and opening is one-way: an open gate is never re-checked here. Only
+        opening delivers cached values. Re-presenting cached context every
+        tick would re-fire ``set_context`` and force eager downstream recompute
+        on unchanged values. This keeps the scan cheap once every gate is open.
 
         See :doc:`/developer/adr/0002-context-stream-gating-at-jobmanager`.
         """
-        pending = [
+        gated = [
             record
             for record in self._jobs.values()
             if record.phase is JobPhase.pending_context
+            or (record.phase is JobPhase.active and record.job.deferred_gate_closed)
         ]
-        if not pending:
+        if not gated:
             return
+        present = {s.name for s in data.data}
         needed: set[str] = set()
-        for record in pending:
-            needed |= record.job.gating_streams
-        if missing := needed - {s.name for s in data.data}:
-            data.data.update(self._context_reader(missing))
-        available = {s.name for s in data.data}
-        # A stream the cache cannot supply falls back to the binding's declared
-        # default, which is what lets a job whose producer may never publish
-        # start anyway. Injected into the batch rather than handed to the job
-        # directly, so it travels the path a cached value takes and is seen
-        # once, on activation. Only the name is read downstream
-        # (_filter_data_for_job), so the synthetic StreamId needs no more.
-        for record in pending:
-            for name, value in record.job.context_defaults.items():
-                if name not in available:
-                    data.data[StreamId(kind=StreamKind.LIVEDATA_CONTEXT, name=name)] = (
-                        value
-                    )
-                    available.add(name)
-        for record in pending:
-            if missing := record.job.missing_context(available):
-                record.warning_message = pending_context_warning(missing)
-            else:
-                self._activate_pending_job(record.job.job_id)
+        for record in gated:
+            needed |= record.job.gating_streams | record.job.deferred_gating_streams
+        cached = {
+            stream.name: (stream, value)
+            for stream, value in self._context_reader(needed - present).items()
+        }
+        for record in gated:
+            job = record.job
+            if record.phase is JobPhase.pending_context:
+                gate = job.gating_streams
+                if missing := _fill_gate(data, present, cached, job, gate):
+                    record.warning_message = pending_context_warning(missing)
+                    continue
+                self._activate_pending_job(job.job_id)
+            if job.deferred_gate_closed:
+                # Context shared by both parts is delivered again when the
+                # deferred gate opens after the primary one, so the primary
+                # part (and any other job consuming it) sees it once more.
+                gate = job.deferred_gating_streams
+                if missing := _fill_gate(data, present, cached, job, gate):
+                    record.deferred_wait_message = deferred_context_warning(missing)
+                else:
+                    self._open_deferred_part(record)
 
     def _record_push_result(self, job: Job, job_data: JobData, reply: JobReply) -> None:
         record = self._jobs[job.job_id]
@@ -707,17 +753,20 @@ class JobManager:
                 record.has_primary_data = True
 
         # Track warnings from job operations, or clear them on success
-        if reply.has_error and reply.error_message is not None:
+        message = reply.error_message or reply.warning_message
+        if message is not None:
             # Pushing new data puts the job into "warning" state: Processing the latest
             # data failed, but the job may still be able to finalize previous data.
-            record.warning_message = reply.error_message
+            # A failing deferred part does the same, while the primary part's
+            # outputs still go out.
+            record.warning_message = message
             suppressed = record.push_log_throttle.take(self._clock())
             if suppressed is not None:
                 logger.warning(
                     "job_warning",
                     job_id=str(job.job_id),
                     workflow_id=str(job.workflow_id),
-                    error_message=reply.error_message,
+                    error_message=message,
                     suppressed_reports=suppressed,
                 )
         else:
@@ -822,6 +871,58 @@ def _process_job(
     return job.process(job_data, finalize=has_pending_primary)
 
 
+def _fill_gate(
+    data: WorkflowData,
+    present: set[str],
+    cached: dict[str, tuple[StreamId, Any]],
+    job: Job,
+    gate: set[str],
+) -> set[str]:
+    """Deliver the values of an open gate into ``data``, or name what it misses.
+
+    Parameters
+    ----------
+    data:
+        The batch, receiving the values of the gate's streams absent from it.
+    present:
+        Names of the streams in ``data``; updated with the delivered ones.
+    cached:
+        Context cache entries by stream name.
+    job:
+        The job owning the gate, for its context defaults.
+    gate:
+        The gating streams of one part of ``job``.
+
+    Returns
+    -------
+    :
+        The streams with no value, empty if the gate is open.
+    """
+    absent = gate - present
+    if missing := absent - cached.keys() - job.context_defaults.keys():
+        return missing
+    for name in absent:
+        # A stream the cache cannot supply falls back to the binding's declared
+        # default, which is what lets a job whose producer may never publish
+        # start anyway. Injected into the batch rather than handed to the job
+        # directly, so it travels the path a cached value takes and is seen
+        # once, on opening. Only the name is read downstream
+        # (_filter_data_for_job), so the synthetic StreamId needs no more.
+        if name in cached:
+            stream, value = cached[name]
+        else:
+            stream = StreamId(kind=StreamKind.LIVEDATA_CONTEXT, name=name)
+            value = job.context_defaults[name]
+        data.data[stream] = value
+    present |= absent
+    return set()
+
+
 def pending_context_warning(missing: set[str]) -> str:
     """Human-readable warning message for a job gated on missing context streams."""
     return f"Waiting for context streams: {', '.join(sorted(missing))}"
+
+
+def deferred_context_warning(missing: set[str]) -> str:
+    """Human-readable warning for a job whose deferred part waits for context."""
+    return f"Some outputs are waiting for context streams: {', '.join(sorted(missing))}"
