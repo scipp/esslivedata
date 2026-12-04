@@ -7,7 +7,10 @@ import uuid
 
 import pydantic
 import pytest
+import scipp as sc
 
+from ess.livedata.config.workflow_spec import DataKey
+from ess.livedata.dashboard.data_roles import PRIMARY
 from ess.livedata.dashboard.plot_data_service import (
     LayerId,
     LayerState,
@@ -2687,8 +2690,12 @@ def spectral_spec(workflow_id):
         sc.DataArray, Temporality.cumulative, SpectralAxis.wavelength
     ]
 
+    from ess.livedata.workflows.detector_view_specs import CoordinateModeSettings
+
     class Params(pydantic.BaseModel):
-        threshold: float = 100.0
+        coordinate_mode: CoordinateModeSettings = pydantic.Field(
+            default_factory=CoordinateModeSettings
+        )
 
     class SpectralOutputs(WorkflowOutputsBase):
         output_views = (
@@ -2720,7 +2727,7 @@ def spectral_spec(workflow_id):
         version=workflow_id.version,
         title='Test Workflow',
         description='A test workflow',
-        source_names=['source1'],
+        source_names=['source1', 'source2'],
         params=Params,
         outputs=SpectralOutputs,
         group=REDUCTION,
@@ -2757,7 +2764,7 @@ class TestSpectralAxisSelectedByParams:
                 'cumulative_wavelength',
             ),
         ],
-        ids=['default_toa', 'wavelength', 'wavelength_since_start'],
+        ids=['default', 'wavelength', 'wavelength_since_start'],
     )
     def test_primary_subscribes_to_the_field_of_the_selected_axis(
         self,
@@ -2825,6 +2832,165 @@ class TestSpectralAxisSelectedByParams:
             'cumulative_wavelength',
             'total_wavelength',
         }
+
+
+def _run_in_modes(job_orchestrator, workflow_id, **modes: str) -> None:
+    """Start the workflow with the given coordinate mode per source name."""
+    _stage_modes(job_orchestrator, workflow_id, **modes)
+    job_orchestrator.commit_workflow(workflow_id)
+
+
+def _stage_modes(job_orchestrator, workflow_id, **modes: str) -> None:
+    for source_name, mode in modes.items():
+        job_orchestrator.stage_config(
+            workflow_id,
+            source_name=source_name,
+            params={'coordinate_mode': {'mode': mode}},
+            aux_source_names={},
+        )
+
+
+class TestAutoSpectralAxis:
+    """An ``'auto'`` spectral axis follows the coordinate mode of the jobs."""
+
+    @pytest.fixture
+    def workflow_spec(self, spectral_spec):
+        # Overrides the conftest fixture, which feeds the registry backing
+        # job_orchestrator.
+        return spectral_spec
+
+    @pytest.fixture
+    def add_layer(self, plot_orchestrator, workflow_id):
+        grid_id = plot_orchestrator.add_grid(title='Test Grid', nrows=1, ncols=1)
+
+        def add(
+            params: PlotParams1d | None = None,
+            source_names: tuple[str, ...] = ('source1',),
+        ) -> LayerId:
+            config = make_plot_config(
+                workflow_id,
+                source_names=list(source_names),
+                output_name='histogram',
+                params=params or PlotParams1d(),
+            )
+            cell_id = add_cell_with_layer(
+                plot_orchestrator, grid_id, DEFAULT_GEOMETRY, config
+            )
+            (layer,) = plot_orchestrator.get_cell(cell_id).layers
+            return layer.layer_id
+
+        return add
+
+    @pytest.mark.parametrize(
+        ('mode', 'expected_field'),
+        [
+            ('toa', 'current'),
+            ('wavelength', 'current_wavelength'),
+            ('both', 'current'),
+        ],
+    )
+    def test_resolves_to_the_first_axis_the_job_publishes(
+        self,
+        job_orchestrator,
+        workflow_id,
+        add_layer,
+        fake_plotting_controller,
+        mode,
+        expected_field,
+    ):
+        _run_in_modes(job_orchestrator, workflow_id, source1=mode, source2=mode)
+        add_layer()
+
+        (setup,) = fake_plotting_controller.get_pipeline_setups()
+        assert setup['output_name'] == expected_field
+
+    @pytest.mark.parametrize(
+        ('modes', 'expected_field'),
+        [
+            ({'source1': 'both', 'source2': 'wavelength'}, 'current_wavelength'),
+            ({'source1': 'toa', 'source2': 'wavelength'}, 'current'),
+        ],
+        ids=['shared_wavelength', 'no_shared_axis'],
+    )
+    def test_resolves_to_an_axis_the_jobs_of_all_sources_publish(
+        self,
+        job_orchestrator,
+        workflow_id,
+        add_layer,
+        fake_plotting_controller,
+        modes,
+        expected_field,
+    ):
+        _run_in_modes(job_orchestrator, workflow_id, **modes)
+        add_layer(source_names=('source1', 'source2'))
+
+        (setup,) = fake_plotting_controller.get_pipeline_setups()
+        assert setup['output_name'] == expected_field
+
+    def test_without_a_job_resolves_against_the_staged_config(
+        self, job_orchestrator, workflow_id, add_layer, fake_plotting_controller
+    ):
+        _stage_modes(job_orchestrator, workflow_id, source1='wavelength')
+        add_layer()
+
+        (setup,) = fake_plotting_controller.get_pipeline_setups()
+        assert setup['output_name'] == 'current_wavelength'
+
+    def test_restart_in_another_mode_switches_the_axis(
+        self,
+        plot_orchestrator,
+        job_orchestrator,
+        workflow_id,
+        add_layer,
+        fake_plotting_controller,
+        fake_data_service,
+        plot_data_service,
+    ):
+        def publish(output_name: str, value: float) -> None:
+            key = DataKey(
+                workflow_id=workflow_id, source_name='source1', output_name=output_name
+            )
+            fake_data_service[key] = sc.DataArray(sc.scalar(value))
+            plot_orchestrator.flush_frames()
+
+        def plotted() -> list[dict[str, float]]:
+            plotter = plot_data_service.get(layer_id).plotter
+            return [
+                {key.output_name: da.value for key, da in call['data'][PRIMARY].items()}
+                for call in plotter.compute_calls
+            ]
+
+        _run_in_modes(job_orchestrator, workflow_id, source1='toa')
+        layer_id = add_layer()
+        publish('current', 1.0)
+        assert plotted()[-1] == {'current': 1.0}
+        subscribers = len(fake_data_service._subscribers)
+
+        _run_in_modes(job_orchestrator, workflow_id, source1='wavelength')
+        plot_orchestrator.sync_job_states()
+        plot_orchestrator.flush_frames()
+
+        assert plotted() == []  # The TOA frame of the previous job is gone.
+        publish('current_wavelength', 2.0)
+        assert plotted() == [{'current_wavelength': 2.0}]
+        assert len(fake_data_service._subscribers) == subscribers
+
+    def test_pinned_axis_stays_pinned_across_a_restart(
+        self,
+        plot_orchestrator,
+        job_orchestrator,
+        workflow_id,
+        add_layer,
+        fake_plotting_controller,
+    ):
+        _run_in_modes(job_orchestrator, workflow_id, source1='toa')
+        add_layer(_plot_params_1d(axis='toa'))
+
+        _run_in_modes(job_orchestrator, workflow_id, source1='wavelength')
+        plot_orchestrator.sync_job_states()
+
+        (setup,) = fake_plotting_controller.get_pipeline_setups()
+        assert setup['output_name'] == 'current'
 
 
 class TestMoveGrid:

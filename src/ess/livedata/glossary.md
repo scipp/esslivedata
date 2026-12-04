@@ -141,7 +141,9 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
   without the annotation do not depend on it. A view resolves to a field by
   `Windowing` and spectral axis together, and its fields cover every pair of
   the two (`WorkflowSpec.field_for`, `WorkflowSpec.spectral_axis_options`).
-  The dashboard selects the axis per plot. A time-of-arrival field keeps its
+  The dashboard selects the axis per plot. By default it takes the first axis
+  of the job's coordinate mode (`WorkflowSpec.published_spectral_axes`; see
+  *Spectral Axis* in `dashboard/glossary.md`). A time-of-arrival field keeps its
   name; its wavelength twin is named by `spectral_field_name`, e.g.
   `cumulative_wavelength` or `counts_in_wavelength_range`.
 - **Coordinate mode** — the parameter selecting the spectral axes a monitor or

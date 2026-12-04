@@ -296,3 +296,19 @@ class TestSpectralUnitMixin:
         assert PlotParams1d.hidden_spectral_fields(template) == {
             'normalization.per_spectral_unit'
         }
+
+
+class TestSpectralAxisMixin:
+    def test_a_new_plot_resolves_its_axis_automatically(self):
+        assert PlotParams1d().spectral_axis.axis == 'auto'
+
+    def test_a_saved_config_without_the_field_loads_as_auto(self):
+        saved = PlotParams1d().model_dump(mode='json')
+        del saved['spectral_axis']
+        assert PlotParams1d.model_validate(saved).spectral_axis.axis == 'auto'
+
+    @pytest.mark.parametrize('axis', ['toa', 'wavelength'])
+    def test_a_saved_pinned_axis_stays_pinned(self, axis):
+        saved = PlotParams1d.model_validate({'spectral_axis': {'axis': axis}})
+        loaded = PlotParams1d.model_validate(saved.model_dump(mode='json'))
+        assert loaded.spectral_axis.axis == axis

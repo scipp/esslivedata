@@ -7,10 +7,7 @@ import pytest
 import scipp as sc
 from pydantic import BaseModel, Field
 
-from ess.livedata.config.spectral_coords import (
-    SpectralAxis,
-    spectral_edges_template_coords,
-)
+from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.config.workflow_spec import (
     REDUCTION,
     TIMESERIES,
@@ -28,6 +25,7 @@ from ess.livedata.config.workflow_spec import (
     WorkflowOutputsBase,
     WorkflowSpec,
 )
+from ess.livedata.workflows.detector_view_specs import CoordinateModeSettings
 
 
 class SimpleTestOutputs(WorkflowOutputsBase):
@@ -1134,26 +1132,52 @@ class TestViewResolution:
         with pytest.raises(ValueError, match='does not back every window mode'):
             self._spec(Outputs)
 
+
+class TestPublishedSpectralAxes:
+    @staticmethod
+    def _spec(params: type[BaseModel]) -> WorkflowSpec:
+        return WorkflowSpec(
+            instrument='test',
+            name='wf',
+            version=1,
+            title='T',
+            description='D',
+            params=params,
+            outputs=_BothAxesOutputs,
+            group=REDUCTION,
+        )
+
     @pytest.mark.parametrize(
-        ('axis', 'dim', 'unit'),
+        ('mode', 'axes'),
         [
-            (SpectralAxis.toa, 'time_of_arrival', 'ms'),
-            (SpectralAxis.wavelength, 'wavelength', 'angstrom'),
+            ('toa', (SpectralAxis.toa,)),
+            ('wavelength', (SpectralAxis.wavelength,)),
+            ('both', (SpectralAxis.toa, SpectralAxis.wavelength)),
         ],
     )
-    def test_output_template_follows_spectral_axis(
-        self, axis: SpectralAxis, dim: str, unit: str
+    def test_follows_the_coordinate_mode_of_the_params(
+        self, mode: str, axes: tuple[SpectralAxis, ...]
     ) -> None:
-        template = self._spec(_BothAxesOutputs).get_output_template('v', axis)
-        assert template is not None
-        assert template.dims == (dim,)
-        assert template.coords[dim].unit == unit
+        spec = self._spec(_CoordinateModeParams)
+        params = {'coordinate_mode': {'mode': mode}}
+        assert spec.published_spectral_axes(params) == axes
+
+    def test_params_without_coordinate_mode_publish_on_no_axis(self) -> None:
+        class Params(BaseModel):
+            threshold: float = 1.0
+
+        assert self._spec(Params).published_spectral_axes({}) == ()
+
+    def test_params_that_do_not_validate_publish_on_no_axis(self) -> None:
+        spec = self._spec(_CoordinateModeParams)
+        params = {'coordinate_mode': {'mode': 'energy'}}
+        assert spec.published_spectral_axes(params) == ()
 
 
-def _spectrum(axis: SpectralAxis) -> sc.DataArray:
-    coords = spectral_edges_template_coords(axis)
-    (dim,) = coords
-    return sc.DataArray(sc.zeros(dims=[dim], shape=[0], unit='counts'), coords=coords)
+class _CoordinateModeParams(BaseModel):
+    coordinate_mode: CoordinateModeSettings = Field(
+        default_factory=CoordinateModeSettings
+    )
 
 
 class _BothAxesOutputs(WorkflowOutputsBase):
@@ -1170,14 +1194,14 @@ class _BothAxesOutputs(WorkflowOutputsBase):
         ),
     )
     cumulative: Annotated[sc.DataArray, Temporality.cumulative, SpectralAxis.toa] = (
-        Field(default_factory=lambda: _spectrum(SpectralAxis.toa))
+        Field(title='Cumulative')
     )
     current: Annotated[sc.DataArray, Temporality.window, SpectralAxis.toa] = Field(
-        default_factory=lambda: _spectrum(SpectralAxis.toa)
+        title='Current'
     )
     cumulative_wavelength: Annotated[
         sc.DataArray, Temporality.cumulative, SpectralAxis.wavelength
-    ] = Field(default_factory=lambda: _spectrum(SpectralAxis.wavelength))
+    ] = Field(title='Cumulative wavelength')
     current_wavelength: Annotated[
         sc.DataArray, Temporality.window, SpectralAxis.wavelength
-    ] = Field(default_factory=lambda: _spectrum(SpectralAxis.wavelength))
+    ] = Field(title='Current wavelength')

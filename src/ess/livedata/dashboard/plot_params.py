@@ -7,6 +7,7 @@ from __future__ import annotations
 import abc
 import enum
 from enum import StrEnum
+from typing import Literal
 
 import pydantic
 import scipp as sc
@@ -305,13 +306,28 @@ class TimeWindowParams(pydantic.BaseModel):
         return self.mode is TimeWindowMode.window and self.window_duration_seconds > 0
 
 
+SpectralAxisSelection = Literal['auto', 'toa', 'wavelength']
+"""A plot's spectral-axis selection: a :class:`SpectralAxis`, or ``'auto'``."""
+
+
 class SpectralAxisParams(pydantic.BaseModel):
     """Which spectral axis the plotted output is resolved on."""
 
-    axis: SpectralAxis = pydantic.Field(
-        default=SpectralAxis.toa,
-        description="Time of arrival ('toa') or wavelength.",
+    axis: SpectralAxisSelection = pydantic.Field(
+        default='auto',
+        description=(
+            "Auto shows Time of arrival (TOA) if the job publishes it and "
+            "Wavelength otherwise, and follows a restart of the job in another "
+            "coordinate mode. The other options pin the axis."
+        ),
         title="Axis",
+        json_schema_extra={
+            'labels': {
+                'auto': 'Auto',
+                'toa': 'Time of arrival (TOA)',
+                'wavelength': 'Wavelength',
+            }
+        },
     )
 
 
@@ -320,15 +336,18 @@ class SpectralAxisMixin(pydantic.BaseModel):
 
     The selected axis picks the backing field of every data source of the plot,
     together with the window mode (see ``WorkflowSpec.field_for``). Sources that
-    do not depend on a spectral axis ignore it.
+    do not depend on a spectral axis ignore it. ``'auto'`` is resolved per data
+    source by the ``PlotOrchestrator``, against the coordinate mode of the jobs
+    of its sources.
     """
 
     spectral_axis: SpectralAxisParams = pydantic.Field(
         default_factory=SpectralAxisParams,
         description=(
-            "Show the output along time of arrival or along wavelength. A "
-            "workflow publishes time-of-arrival outputs in coordinate mode "
-            "'toa' or 'both', and wavelength outputs in 'wavelength' or 'both'."
+            "Show the output along time of arrival or along wavelength. A job "
+            "publishes time-of-arrival outputs in coordinate mode 'Time of "
+            "arrival (TOA)' or 'TOA and wavelength', and wavelength outputs in "
+            "'Wavelength' or 'TOA and wavelength'."
         ),
         title="Spectral Axis",
     )

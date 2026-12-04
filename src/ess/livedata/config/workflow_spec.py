@@ -29,7 +29,14 @@ from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal, TypeVar
 
 import scipp as sc
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from ess.livedata.config.spectral_coords import SpectralAxis
 from ess.livedata.core.timestamp import Timestamp
@@ -675,6 +682,28 @@ class WorkflowSpec(BaseModel):
             axis for _, axis in self._resolution_table(view_name) if axis is not None
         )
 
+    def published_spectral_axes(
+        self, params: Mapping[str, Any]
+    ) -> tuple[SpectralAxis, ...]:
+        """Return the spectral axes a job of this workflow publishes outputs on.
+
+        Read off the coordinate mode of the job's params
+        (``coordinate_mode.spectral_axes``), in its order: the first axis gates
+        the job. Empty if the params model has no coordinate mode or the params
+        do not validate against it.
+
+        Parameters
+        ----------
+        params:
+            The job's params, as sent in its :class:`WorkflowConfig`.
+        """
+        try:
+            model = self.params.model_validate(params)
+        except ValidationError:
+            return ()
+        coordinate_mode = getattr(model, 'coordinate_mode', None)
+        return () if coordinate_mode is None else tuple(coordinate_mode.spectral_axes)
+
     def field_for(
         self, view_name: str, windowing: Windowing, spectral_axis: SpectralAxis
     ) -> str:
@@ -702,35 +731,24 @@ class WorkflowSpec(BaseModel):
             )
         ]
 
-    def get_output_template(
-        self, view_name: str, spectral_axis: SpectralAxis = SpectralAxis.toa
-    ) -> sc.DataArray | None:
+    def get_output_template(self, view_name: str) -> sc.DataArray | None:
         """Get a template DataArray for the specified output view.
 
         Returns the ``default_factory`` template of the view's canonical
-        backing field on the requested spectral axis: the ``since_start`` one if
-        present, else its other. Templates are empty DataArrays demonstrating
-        the expected structure (dims, coords, units), used by the dashboard for
-        plotter selection before any data has arrived.
+        backing field: the ``since_start`` one if present, else its other, and
+        the time-of-arrival one if the view backs both spectral axes. The two
+        axes' templates differ only in the name and unit of the spectral dim.
+        Templates are empty DataArrays demonstrating the expected structure
+        (dims, coords, units), used by the dashboard for plotter selection
+        before any data has arrived.
 
-        Parameters
-        ----------
-        view_name:
-            Name of the output view.
-        spectral_axis:
-            Spectral axis to resolve the view on. Defaults to the default axis
-            of a new plot; ignored by views that do not depend on one.
-
-        Returns
-        -------
-        :
-            None if the view is unknown or its canonical field has no
-            ``default_factory``.
+        Returns None if the view is unknown or its canonical field has no
+        ``default_factory``.
         """
         if self.get_output_view(view_name) is None:
             return None
         field_info = self.outputs.model_fields.get(
-            self.field_for(view_name, 'since_start', spectral_axis)
+            self.field_for(view_name, 'since_start', SpectralAxis.toa)
         )
         if field_info is None or not field_info.default_factory:
             return None

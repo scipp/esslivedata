@@ -75,8 +75,11 @@ From coarse to fine: **grid → cell → layer → plotter → presenter → fig
 - **Spectral Axis** — plot option (`spectral_axis.axis`, `SpectralAxisMixin`)
   selecting whether every data source of the plot resolves to its
   time-of-arrival or its wavelength field; sources that do not depend on a
-  spectral axis ignore it. Offered only for views backing both axes; defaults
-  to `toa`. See *spectral axis* in `src/ess/livedata/glossary.md`.
+  spectral axis ignore it. Offered only for views backing both axes. The
+  default, `auto`, resolves each data source to the first axis its jobs
+  publish (`WorkflowSpec.published_spectral_axes`) and re-resolves on every new
+  generation (`PlotOrchestrator.sync_job_states`); `toa` and `wavelength` pin
+  the axis. See *spectral axis* in `src/ess/livedata/glossary.md`.
 - **Plotter** — session-shared object producing HoloViews elements from
   subscribed data (`dashboard/plots.py`); subclasses per plot type
   (`LinePlotter`, `ImagePlotter`, `SlicerPlotter`, …). Registered in

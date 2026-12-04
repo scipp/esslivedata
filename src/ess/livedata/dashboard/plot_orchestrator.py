@@ -43,7 +43,7 @@ from .data_roles import PRIMARY
 from .data_service import DataService
 from .frame_clock import FrameClock
 from .plot_data_service import LayerId, LayerSnapshot, LayerState, PlotDataService
-from .plot_params import SpectralAxisMixin, WindowModeMixin
+from .plot_params import SpectralAxisMixin, SpectralAxisSelection, WindowModeMixin
 from .plot_topology import (
     CellGeometry,
     CellId,
@@ -61,6 +61,8 @@ from .roi_selection import roi_label, select_roi
 if TYPE_CHECKING:
     from ess.livedata.config import Instrument
 
+    from .job_orchestrator import JobConfig
+
 
 class JobOrchestratorProtocol(Protocol):
     """Protocol for JobOrchestrator interface needed by PlotOrchestrator."""
@@ -71,6 +73,14 @@ class JobOrchestratorProtocol(Protocol):
 
     def get_active_job_number(self, workflow_id: WorkflowId) -> JobNumber | None:
         """Get the job_number of the currently active job, if any."""
+        ...
+
+    def get_active_config(self, workflow_id: WorkflowId) -> Mapping[str, JobConfig]:
+        """Get the config of the active job per source, empty if none runs."""
+        ...
+
+    def get_staged_config(self, workflow_id: WorkflowId) -> Mapping[str, JobConfig]:
+        """Get the config the next start of the workflow runs, per source."""
         ...
 
 
@@ -103,21 +113,65 @@ def _windowing_for_role(role: str, params: pydantic.BaseModel) -> Windowing:
     return params.windowing() if isinstance(params, WindowModeMixin) else 'per_update'
 
 
-def _spectral_axis(params: pydantic.BaseModel) -> SpectralAxis:
-    """Return the spectral axis wanted by every data role of a plot.
+def _spectral_axis_selection(params: pydantic.BaseModel) -> SpectralAxisSelection:
+    """Return the spectral-axis selection applying to every data role of a plot.
 
     Unlike the windowing, correlation axes follow the plot's selection too: a
     plot switched to wavelength shows each of its sources along wavelength, and
-    an axis source that does not depend on a spectral axis ignores it.
+    an axis source that does not depend on a spectral axis ignores it. With
+    ``'auto'``, each role resolves against the jobs of its own sources.
     """
     if isinstance(params, SpectralAxisMixin):
         return params.spectral_axis.axis
-    return SpectralAxis.toa
+    return 'auto'
+
+
+def _resolve_spectral_axis(
+    selection: SpectralAxisSelection,
+    spec: WorkflowSpec,
+    job_params: Mapping[str, Mapping[str, Any]],
+    source_names: Sequence[str],
+) -> SpectralAxis:
+    """Resolve a plot's spectral-axis selection for one data source.
+
+    ``'auto'`` resolves to the first axis that the jobs of all the source names
+    publish, in the order of their coordinate mode: time of arrival in modes
+    ``'toa'`` and ``'both'``, wavelength in mode ``'wavelength'``. It falls back
+    to time of arrival if no source name has a job config with a coordinate
+    mode, or if their jobs share no axis.
+
+    Parameters
+    ----------
+    selection:
+        The plot's selection.
+    spec:
+        Spec of the data source's workflow.
+    job_params:
+        Params of the workflow's jobs, by source name.
+    source_names:
+        Source names of the data source.
+    """
+    if selection != 'auto':
+        return SpectralAxis(selection)
+    published = [
+        axes
+        for name in source_names
+        if name in job_params
+        and (axes := spec.published_spectral_axes(job_params[name]))
+    ]
+    if not published:
+        return SpectralAxis.toa
+    first, *others = published
+    return next(
+        (axis for axis in first if all(axis in axes for axes in others)),
+        SpectralAxis.toa,
+    )
 
 
 def _build_resolved_data_sources(
     config: PlotConfig,
     registry: Mapping[WorkflowId, WorkflowSpec],
+    job_params: Callable[[WorkflowId], Mapping[str, Mapping[str, Any]]],
 ) -> dict[str, ResolvedDataSource]:
     """Resolve ``config.data_sources`` view names to backend field names.
 
@@ -125,14 +179,20 @@ def _build_resolved_data_sources(
     not in the registry (lets a layer whose workflow has not been seen yet
     still set up a pipeline, keyed by whatever name it was given); its
     temporality is unknown in that case.
+
+    ``job_params`` returns the params of a workflow's jobs by source name, which
+    resolve an ``'auto'`` spectral axis (see :func:`_resolve_spectral_axis`).
     """
     resolved: dict[str, ResolvedDataSource] = {}
-    spectral_axis = _spectral_axis(config.params)
+    selection = _spectral_axis_selection(config.params)
     for role, ds in config.data_sources.items():
         spec = registry.get(ds.workflow_id)
         if spec is None:
             output_name, temporality = ds.view_name, None
         else:
+            spectral_axis = _resolve_spectral_axis(
+                selection, spec, job_params(ds.workflow_id), ds.source_names
+            )
             output_name = spec.field_for(
                 ds.view_name, _windowing_for_role(role, config.params), spectral_axis
             )
@@ -193,13 +253,16 @@ class _LayerJobTracker:
     """Last-observed run-state of the workflows feeding a layer.
 
     ``sync_job_states`` compares the polled job numbers against
-    ``job_numbers`` to detect generation changes (→ reset presentation) and
-    stops (→ STOPPED). ``workflow_ids`` is deduplicated: a workflow shared by
-    several roles contributes one entry.
+    ``job_numbers`` to detect generation changes (→ re-resolve and reset
+    presentation) and stops (→ STOPPED). ``workflow_ids`` is deduplicated: a
+    workflow shared by several roles contributes one entry. ``resolved`` holds
+    the fields the layer subscribes to, which depend on the jobs' params when
+    the spectral axis is ``'auto'``.
     """
 
     workflow_ids: tuple[WorkflowId, ...]
     job_numbers: tuple[JobNumber | None, ...]
+    resolved: dict[str, ResolvedDataSource]
 
 
 _PERSIST_DEBOUNCE_S = 1.0
@@ -875,10 +938,12 @@ class PlotOrchestrator:
             True when removing the layer completely.
         """
         self._layer_jobs.pop(layer_id, None)
-        # Clean up data subscription
-        if layer_id in self._data_subscriptions:
-            self._data_service.unregister_subscriber(self._data_subscriptions[layer_id])
-            del self._data_subscriptions[layer_id]
+        # Popped under the lock, as ``_resubscribe`` swaps it on the ingestion
+        # thread.
+        with self._topology_lock:
+            subscriber = self._data_subscriptions.pop(layer_id, None)
+        if subscriber is not None:
+            self._data_service.unregister_subscriber(subscriber)
         # Clean up from PlotDataService
         self._plot_data_service.remove(layer_id)
         self._layer_resolvers.pop(layer_id, None)
@@ -1193,38 +1258,26 @@ class PlotOrchestrator:
             self._persist_to_store()
             return
 
-        resolved_data_sources = _build_resolved_data_sources(
-            config, self._job_orchestrator.get_workflow_registry()
-        )
+        # Job numbers before the resolution: a generation change in between is
+        # then seen by ``sync_job_states``, which re-resolves. The tracker is
+        # registered last, so ``sync_job_states`` never sees the layer without
+        # the subscription that matches its ``resolved``.
         workflow_ids = tuple(
-            dict.fromkeys(ds.workflow_id for ds in resolved_data_sources.values())
+            dict.fromkeys(ds.workflow_id for ds in config.data_sources.values())
         )
-        self._layer_jobs[layer_id] = _LayerJobTracker(
-            workflow_ids=workflow_ids,
-            job_numbers=self._current_job_numbers(workflow_ids),
-        )
+        job_numbers = self._current_job_numbers(workflow_ids)
+        resolved_data_sources = self._resolve_data_sources(config)
 
         plotter = self._create_and_register_plotter(layer_id, config)
         if plotter is not None:
             self._layer_resolvers[layer_id] = self._build_title_resolver(layer_id)
-            # Set up data pipeline - updates mark the layer dirty; flush_frames
-            # pulls and rebuilds. The immediate mark covers retained data
-            # already present, so the plot shows without waiting for a delta.
-            keys_by_role, temporality = _build_subscription_keys(resolved_data_sources)
+            # Updates mark the layer dirty; flush_frames pulls and rebuilds. The
+            # immediate mark covers retained data already present, so the plot
+            # shows without waiting for a delta.
             try:
-                subscriber = self._plotting_controller.setup_pipeline(
-                    keys_by_role=keys_by_role,
-                    plot_name=config.plot_name,
-                    params=config.params,
-                    on_update=lambda: self._mark_layer_dirty(layer_id),
-                    temporality=temporality,
-                    select_by_role={
-                        role: partial(select_roi, roi=ds.roi)
-                        for role, ds in config.data_sources.items()
-                        if ds.roi is not None
-                    },
+                self._data_subscriptions[layer_id] = self._subscribe(
+                    layer_id, config, resolved_data_sources
                 )
-                self._data_subscriptions[layer_id] = subscriber
                 self._mark_layer_dirty(layer_id)
             except Exception:
                 error_msg = traceback.format_exc()
@@ -1233,13 +1286,96 @@ class PlotOrchestrator:
                 )
                 self._plot_data_service.error_occurred(layer_id, error_msg)
             else:
-                if any(n is None for n in self._layer_jobs[layer_id].job_numbers):
+                if any(n is None for n in job_numbers):
                     self._plot_data_service.job_stopped(layer_id)
+        self._layer_jobs[layer_id] = _LayerJobTracker(
+            workflow_ids=workflow_ids,
+            job_numbers=job_numbers,
+            resolved=resolved_data_sources,
+        )
 
         # Sessions poll PlotDataService for state; the version bump makes them
         # reconcile the new cell/layer composition.
         self._bump_topology_version()
         self._persist_to_store()
+
+    def _resolve_data_sources(
+        self, config: PlotConfig
+    ) -> dict[str, ResolvedDataSource]:
+        """Resolve a layer's data sources against the current jobs' params."""
+        return _build_resolved_data_sources(
+            config, self._job_orchestrator.get_workflow_registry(), self._job_params
+        )
+
+    def _job_params(self, workflow_id: WorkflowId) -> dict[str, Mapping[str, Any]]:
+        """Params of a workflow's jobs by source name.
+
+        Those of the active job, else those the next start runs. With no
+        active job, the staged params are usually those of the stopped job
+        whose data the dashboard retains.
+        """
+        configs = self._job_orchestrator.get_active_config(
+            workflow_id
+        ) or self._job_orchestrator.get_staged_config(workflow_id)
+        return {name: job_config.params for name, job_config in configs.items()}
+
+    def _subscribe(
+        self,
+        layer_id: LayerId,
+        config: PlotConfig,
+        resolved_data_sources: dict[str, ResolvedDataSource],
+    ) -> Any:
+        """Register a data subscriber marking the layer dirty on every update."""
+        keys_by_role, temporality = _build_subscription_keys(resolved_data_sources)
+        return self._plotting_controller.setup_pipeline(
+            keys_by_role=keys_by_role,
+            plot_name=config.plot_name,
+            params=config.params,
+            on_update=lambda: self._mark_layer_dirty(layer_id),
+            temporality=temporality,
+            select_by_role={
+                role: partial(select_roi, roi=ds.roi)
+                for role, ds in config.data_sources.items()
+                if ds.roi is not None
+            },
+        )
+
+    def _resubscribe(
+        self,
+        layer_id: LayerId,
+        config: PlotConfig,
+        resolved_data_sources: dict[str, ResolvedDataSource],
+    ) -> None:
+        """Replace a layer's data subscriber with one on re-resolved fields.
+
+        Runs on the ingestion thread while the UI thread may remove the layer.
+        The swap happens under the topology lock and only if the layer still
+        holds a subscriber, so exactly one of the two survives. A layer whose
+        new pipeline fails to set up keeps no subscriber and shows the error.
+        """
+        error_msg = None
+        try:
+            subscriber = self._subscribe(layer_id, config, resolved_data_sources)
+        except Exception:
+            error_msg = traceback.format_exc()
+            self._logger.exception(
+                'Failed to set up data pipeline for layer_id=%s', layer_id
+            )
+            subscriber = None
+        with self._topology_lock:
+            previous = self._data_subscriptions.pop(layer_id, None)
+            if previous is not None and subscriber is not None:
+                self._data_subscriptions[layer_id] = subscriber
+        if previous is None:
+            # The UI thread removed the layer meanwhile.
+            if subscriber is not None:
+                self._data_service.unregister_subscriber(subscriber)
+            return
+        self._data_service.unregister_subscriber(previous)
+        if error_msg is not None:
+            self._plot_data_service.error_occurred(layer_id, error_msg)
+        else:
+            self._mark_layer_dirty(layer_id)
 
     def _current_job_numbers(
         self, workflow_ids: tuple[WorkflowId, ...]
@@ -1256,8 +1392,10 @@ class PlotOrchestrator:
         numbers of its workflows are compared against the last observed:
 
         - changed and all running → a new generation was committed (its
-          buffers were cleared at commit): reset the layer presentation so
-          the stale frame is not shown.
+          buffers were cleared at commit): re-resolve the layer's fields,
+          since an ``'auto'`` spectral axis follows the new jobs' coordinate
+          mode, and resubscribe if they changed. Then reset the layer
+          presentation so the stale frame is not shown.
         - changed and not all running → the workflow stopped: freeze the
           layer (retained data stays displayed).
 
@@ -1272,9 +1410,25 @@ class PlotOrchestrator:
             was_running = all(n is not None for n in tracker.job_numbers)
             tracker.job_numbers = job_numbers
             if all(n is not None for n in job_numbers):
-                self._reset_layer_presentation(layer_id)
+                self._follow_new_generation(layer_id, tracker)
             elif was_running:
                 self._plot_data_service.job_stopped(layer_id)
+
+    def _follow_new_generation(
+        self, layer_id: LayerId, tracker: _LayerJobTracker
+    ) -> None:
+        """Re-resolve a layer's fields for a new generation and reset it."""
+        try:
+            config = self.get_layer_config(layer_id)
+        except KeyError:
+            # Layer removed on the UI thread while this poll pass was running.
+            return
+        resolved = self._resolve_data_sources(config)
+        if resolved != tracker.resolved:
+            tracker.resolved = resolved
+            if layer_id in self._data_subscriptions:
+                self._resubscribe(layer_id, config, resolved)
+        self._reset_layer_presentation(layer_id)
 
     def _reset_layer_presentation(self, layer_id: LayerId) -> None:
         """Give a layer a fresh plotter when its data starts over.

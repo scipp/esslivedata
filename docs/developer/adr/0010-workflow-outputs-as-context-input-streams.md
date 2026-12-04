@@ -80,8 +80,10 @@ most fragile link in the chain.
 
 The prescribed remedy was tried and reverted. Splitting the spec doubles the workflow list
 and, because the dashboard keys its data plane by `(workflow_id, source_name,
-output_name)`, gives the two modes different output identities: a plot cannot follow a
-mode switch. Coordinate mode is a property of how you look at a detector, not of which
+output_name)`, gives the two modes different workflow ids. A plot is bound to one workflow
+id, so it could not follow a mode switch. With one spec it can: a plot whose spectral axis
+is `auto` resolves to the fields of the job's coordinate mode and resolves again when the
+job restarts. Coordinate mode is a property of how you look at a detector, not of which
 detector you look at.
 
 So the gate is parameter-dependent, without anything saying so. The factory inserts the
@@ -115,8 +117,11 @@ keyed by stream name alone.
   unconditionally, and pinned by a test because it reads as a bug otherwise.
 - Specs are unchanged: coordinate mode stays a parameter on one workflow, so the
   workflow id, and with it every plot built on the spec, survives a mode switch.
-  Since #1380, TOA and wavelength outputs are distinct fields: a plot selects one by
-  its spectral axis, and mode `both` publishes both from one job.
+  Since #1380, TOA and wavelength outputs are distinct fields, and mode `both`
+  publishes both from one job. A plot selects the fields by its spectral axis. The
+  default, `auto`, takes the first axis of the job's coordinate mode and is resolved
+  again whenever the job restarts, so the plot follows a mode switch. A plot pinned to
+  `toa` or `wavelength` does not, and stays empty if the job does not publish its axis.
 
 ### Standing limitations
 
