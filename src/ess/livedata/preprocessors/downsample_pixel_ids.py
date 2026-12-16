@@ -22,10 +22,11 @@ from .to_nxevent_data import DetectorEvents
 SOURCE_RESOLUTION = 'source_resolution'
 """Coord name carrying the inferred source resolution downstream.
 
-Stamped on every batch :class:`DownsamplePixelIds` emits. Counts remapped from
-different source resolutions are not commensurable, so the cumulative
-accumulator lists this alongside the detector transform in its ``reset_coords``
-and discards its buffer when it changes.
+Stamped on every batch a :class:`DownsamplePixelIds` emits once it has inferred
+a source resolution. Counts remapped from different source resolutions are not
+commensurable, so the cumulative accumulator lists this alongside the detector
+transform in its ``reset_coords`` and discards its buffer when it changes. A
+fixed readout stamps nothing, since its stride never changes.
 """
 
 DEFAULT_WINDOW_S = 60.0
@@ -41,6 +42,28 @@ DEFAULT_MIN_EVENTS_TO_SHRINK = 1000
 def _round_up_to_power_of_two(side: int) -> int:
     """Smallest power of two that is at least ``side``."""
     return 1 << (max(side, 1) - 1).bit_length()
+
+
+def _remap(
+    pixel_id: np.ndarray, source: tuple[int, ...], target: tuple[int, ...]
+) -> np.ndarray:
+    """Map each id to the target pixel whose block contains it.
+
+    Reads ``pixel_id`` as a row-major index into ``source``, divides each axis
+    index by that axis's block factor ``source // target``, and recomposes the
+    result as a row-major index into ``target``. The slowest index is not
+    reduced modulo its size, so an id at or beyond ``prod(source)`` lands at or
+    beyond ``prod(target)``, and a negative id stays negative: grouping drops
+    both, as it drops any id outside the ``detector_number``.
+    """
+    remapped = np.zeros_like(pixel_id)
+    rest = pixel_id
+    stride = 1
+    for n, t in zip(source[:0:-1], target[:0:-1], strict=True):
+        rest, index = np.divmod(rest, n)
+        remapped += index // (n // t) * stride
+        stride *= t
+    return remapped + rest // (source[0] // target[0]) * stride
 
 
 class _EvidenceWindow:
@@ -90,13 +113,90 @@ class _EvidenceWindow:
         return sum(self._count)
 
 
+class _Inference:
+    """Side length of a reconfigurable square readout, inferred from event ids.
+
+    See :class:`DownsamplePixelIds` for the rules this implements.
+    """
+
+    def __init__(
+        self,
+        *,
+        resolution: int,
+        max_resolution: int,
+        window: float,
+        buckets: int,
+        min_events_to_shrink: int,
+    ) -> None:
+        self._resolution = resolution
+        self._max_resolution = max_resolution
+        self._window = _EvidenceWindow(window=window, buckets=buckets)
+        self._min_events_to_shrink = min_events_to_shrink
+        self._logger = structlog.get_logger(__name__)
+        #: Current estimate, None until the first admissible id.
+        self.side: int | None = None
+
+    def _estimate(self, max_id: int) -> int:
+        """Smallest admissible source resolution that can hold ``max_id``.
+
+        ``isqrt(max_id) + 1`` is the smallest ``s`` with ``s**2 > max_id``,
+        exactly -- unlike ``ceil(sqrt(...))``, which is a float operation on
+        values that reach 2**24 for a 4096x4096 panel. Rounding the blocks per
+        side up to a power of two picks the smallest candidate at or above it.
+        """
+        smallest = math.isqrt(max_id) + 1
+        blocks = _round_up_to_power_of_two(-(-smallest // self._resolution))
+        return min(self._resolution * blocks, self._max_resolution)
+
+    def update(self, now: float, max_id: int, count: int) -> bool:
+        """Add evidence and adopt the estimate it supports, if allowed.
+
+        Returns whether an earlier estimate was replaced, in which case ids
+        already remapped with it are in the wrong pixels.
+        """
+        self._window.add(now, max_id, count)
+        window_max = self._window.max_id
+        estimate = self._estimate(window_max)
+        if estimate == self.side:
+            return False
+        if self.side is None:
+            self.side = estimate
+            self._logger.info(
+                'detector_resolution_inferred',
+                source_resolution=estimate,
+                max_resolution=self._max_resolution,
+                target_resolution=self._resolution,
+                block=estimate // self._resolution,
+            )
+            return False
+        if estimate < self.side and self._window.count < self._min_events_to_shrink:
+            return False
+        # Deliberately not throttled, unlike the corruption reports. Those
+        # describe a condition that holds for a whole run and would otherwise
+        # recur at the cycle rate; this is an event, and one that is expected to
+        # be rare. If it stops being rare, that frequency is the finding -- the
+        # window or the shrink guard would be mistuned -- so it must not be
+        # suppressed.
+        self._logger.warning(
+            'detector_resolution_changed',
+            previous_resolution=self.side,
+            source_resolution=estimate,
+            window_max_event_id=window_max,
+            window_events=self._window.count,
+            block=estimate // self._resolution,
+        )
+        self.side = estimate
+        return True
+
+
 class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
-    """Remap event ids onto a coarser square grid, then delegate.
+    """Remap event ids onto a coarser grid, then delegate.
 
     Wraps the accumulator that would otherwise receive the raw events and
-    rewrites ``pixel_id`` so that every ``block`` x ``block`` square of source
-    pixels becomes one target pixel. Downstream, including pixel grouping,
-    then only ever sees the coarse grid.
+    rewrites ``pixel_id`` so that every block of source pixels becomes one
+    target pixel. Blocks are per axis: an axis of source size ``n`` and target
+    size ``t`` is cut into ``t`` blocks of ``n // t`` pixels. Downstream,
+    including pixel grouping, then only ever sees the coarse grid.
 
     Applied before grouping this is O(events); applied after, as
     ``bins.concat`` over the full-resolution grid, it is O(source pixels) per
@@ -106,15 +206,15 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
 
     Source resolution
     -----------------
-    ``source_resolution`` is the side length of the grid the detector is
-    streaming. Where the readout is fixed the instrument configuration states
-    it and none of what follows runs: the stride is constant for the life of
-    the process, and a declared grid disagreeing with it was rejected at
-    configuration time.
+    The remap needs the shape of the grid the detector is streaming,
+    :attr:`source_shape`. Where the readout is fixed it is the declared grid,
+    ``downsampling.max_source_shape``, and none of what follows runs: the
+    stride is constant for the life of the process.
 
-    The rest applies to a readout that is reconfigured during operation and
-    announces it on no stream we consume, so that it has to be inferred from
-    the largest event id seen recently, rounded up to a power of two:
+    The rest applies to a square readout that is reconfigured during operation
+    and announces it on no stream we consume, so that its side length has to be
+    inferred from the largest event id seen recently, rounded up to a power of
+    two:
 
         source = 2 ** ceil(log2(sqrt(max_id + 1)))
 
@@ -145,15 +245,15 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
     accumulators (see ``SOURCE_RESOLUTION``), so an estimate that flips costs a
     restarted image rather than a corrupted one.
 
-    The estimate is bounded by ``max_resolution``, which the instrument
-    configuration states because it is a property of the hardware. Ids implying
-    more than that are corruption rather than evidence: they are excluded from
-    the window before it is consulted, counted and reported, and they map
-    outside the target grid so grouping drops them.
+    The estimate is bounded by ``downsampling.max_source_shape``, which the
+    instrument configuration states because it is a property of the hardware.
+    In either mode, ids beyond that grid are corruption rather than evidence:
+    they are excluded from the window before it is consulted, counted and
+    reported, and they map outside the target grid so grouping drops them.
 
-    Ids are laid out as ``slow * source + fast``, which
+    Ids are laid out row-major in the source grid, which
     :func:`~ess.livedata.config.detector_downsampling.resolve_downsampling`
-    verifies against the geometry file. They are taken relative to
+    verifies against the declared grid. They are taken relative to
     ``downsampling.first_id`` because detectors disagree on where they start
     counting, and guessing wrong does not merely shift the image: for a 1-based
     4096x4096 panel treated as 0-based, ``max_id`` becomes ``4096**2`` rather
@@ -164,8 +264,8 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
     inner:
         Accumulator receiving the remapped events.
     downsampling:
-        Resolved settings from ``Instrument.get_downsampling``. A fixed
-        ``source_resolution`` there disables the inference below.
+        Resolved settings from ``Instrument.get_downsampling``. The inference
+        runs only where ``downsampling.inferred``.
     window:
         Seconds an event id counts as evidence of the source resolution.
     buckets:
@@ -187,14 +287,21 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._inner = inner
-        self._resolution = downsampling.resolution
-        self._max_resolution = downsampling.max_resolution
-        self._corrupt_at = downsampling.max_resolution**2
+        self._downsampling = downsampling
+        self._target_shape = downsampling.grid.shape
+        self._corrupt_at = math.prod(downsampling.max_source_shape)
         self._first_id = downsampling.first_id
-        self._source_resolution = downsampling.source_resolution
-        self._infer = downsampling.source_resolution is None
-        self._window = _EvidenceWindow(window=window, buckets=buckets)
-        self._min_events_to_shrink = min_events_to_shrink
+        self._inference = (
+            _Inference(
+                resolution=self._target_shape[0],
+                max_resolution=downsampling.max_source_shape[0],
+                window=window,
+                buckets=buckets,
+                min_events_to_shrink=min_events_to_shrink,
+            )
+            if downsampling.inferred
+            else None
+        )
         self._clock = clock
         self._out_of_range = 0
         self._below_first_id = 0
@@ -203,24 +310,16 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
         self._logger = structlog.get_logger(__name__)
 
     @property
-    def source_resolution(self) -> int | None:
-        """Source grid side length, as configured or as currently inferred.
+    def source_shape(self) -> tuple[int, ...] | None:
+        """Shape of the grid ids are currently read against, slow axis first.
 
-        None only where it is inferred and no event has been seen yet.
+        The declared grid where the readout is fixed, otherwise the inferred
+        square. None only where it is inferred and no event has been seen yet.
         """
-        return self._source_resolution
-
-    def _estimate(self, max_id: int) -> int:
-        """Smallest admissible source resolution that can hold ``max_id``.
-
-        ``isqrt(max_id) + 1`` is the smallest ``s`` with ``s**2 > max_id``,
-        exactly -- unlike ``ceil(sqrt(...))``, which is a float operation on
-        values that reach 2**24 for a 4096x4096 panel. Rounding the blocks per
-        side up to a power of two picks the smallest candidate at or above it.
-        """
-        smallest = math.isqrt(max_id) + 1
-        blocks = _round_up_to_power_of_two(-(-smallest // self._resolution))
-        return min(self._resolution * blocks, self._max_resolution)
+        if self._inference is None:
+            return self._downsampling.max_source_shape
+        side = self._inference.side
+        return None if side is None else (side, side)
 
     def add(self, timestamp: Timestamp, data: DetectorEvents) -> bool:
         raw = np.asarray(data.pixel_id)
@@ -236,81 +335,32 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
         # An estimate needs at least one admissible id. Until one arrives every
         # id in the batch is out of range, so remapping at the target stride
         # forwards it and grouping drops it, as it would with any other stride.
-        source = self._source_resolution or self._resolution
-        block = source // self._resolution
-        # id = slow * source + fast. Ids at or beyond source**2
-        # give slow // block >= resolution, so the remapped id falls outside the
-        # target grid and grouping drops it, as it already does for ids outside
-        # the configured detector_number. Ids below first_id stay negative.
-        slow, fast = np.divmod(pixel_id, source)
-        remapped = (slow // block) * self._resolution + (fast // block)
-
+        source = self.source_shape or self._target_shape
+        remapped = _remap(pixel_id, source, self._target_shape)
         return self._inner.add(timestamp, replace(data, pixel_id=remapped))
 
     def _observe(self, pixel_id: np.ndarray) -> None:
-        """Feed the batch's largest admissible id to the evidence window.
+        """Report corrupt ids, and feed the largest admissible one to the inference.
 
-        Reporting corruption is the whole job where the source resolution is
-        fixed; there is then no evidence to gather.
-
-        Ids at or beyond ``max_resolution**2``, and ids below ``first_id``,
-        cannot have come from this detector, so they are corruption rather
-        than evidence and must not reach the estimate. Letting them through
-        would defeat the bound they are measured against: one wild id would
-        ratchet a reduced readout up to the full panel and hold it there for a
-        whole window.
+        Ids beyond ``max_source_shape``, and ids below ``first_id``, cannot have
+        come from this detector, so they are corruption rather than evidence and
+        must not reach the estimate. Letting them through would defeat the bound
+        they are measured against: one wild id would ratchet a reduced readout
+        up to the full panel and hold it there for a whole window.
         """
         max_id = int(pixel_id.max())
         if max_id >= self._corrupt_at:
             admissible = pixel_id < self._corrupt_at
             self._report_out_of_range(pixel_id.size - int(admissible.sum()))
             max_id = int(np.max(pixel_id, where=admissible, initial=-1))
-        if max_id < 0 or not self._infer:
+        if max_id < 0 or self._inference is None:
             return
-        self._window.add(self._clock(), max_id, count=pixel_id.size)
-        self._update_estimate()
-
-    def _update_estimate(self) -> None:
-        """Adopt the estimate the window supports, if it differs and is allowed."""
-        if (window_max := self._window.max_id) is None:
-            return
-        estimate = self._estimate(window_max)
-        if estimate == self._source_resolution:
-            return
-        if self._source_resolution is None:
-            self._source_resolution = estimate
-            self._logger.info(
-                'detector_resolution_inferred',
-                source_resolution=estimate,
-                max_resolution=self._max_resolution,
-                target_resolution=self._resolution,
-                first_id=self._first_id,
-                block=estimate // self._resolution,
-            )
-            return
-        if estimate < self._source_resolution and (
-            self._window.count < self._min_events_to_shrink
-        ):
-            return
-        # Deliberately not throttled, unlike the corruption reports below. Those
-        # describe a condition that holds for a whole run and would otherwise
-        # recur at the cycle rate; this is an event, and one that is expected to
-        # be rare. If it stops being rare, that frequency is the finding -- the
-        # window or the shrink guard would be mistuned -- so it must not be
-        # suppressed.
-        self._logger.warning(
-            'detector_resolution_changed',
-            previous_resolution=self._source_resolution,
-            source_resolution=estimate,
-            window_max_event_id=self._window.max_id,
-            window_events=self._window.count,
-            block=estimate // self._resolution,
-        )
-        self._source_resolution = estimate
-        # Events already accumulated this cycle were mapped with the old
-        # stride. Discarding them costs at most one update; what was published
-        # in earlier cycles is discarded downstream via SOURCE_RESOLUTION.
-        self._inner.clear()
+        if self._inference.update(self._clock(), max_id, count=pixel_id.size):
+            # Events already accumulated this cycle were mapped with the old
+            # stride. Discarding them costs at most one update; what was
+            # published in earlier cycles is discarded downstream via
+            # SOURCE_RESOLUTION.
+            self._inner.clear()
 
     def _report_out_of_range(self, n: int) -> None:
         self._out_of_range += n
@@ -318,8 +368,8 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
             return
         self._logger.warning(
             'event_id_above_max_resolution',
-            source_resolution=self._source_resolution,
-            max_resolution=self._max_resolution,
+            source_shape=self.source_shape,
+            max_event_id=self._first_id + self._corrupt_at - 1,
             dropped=n,
             dropped_total=self._out_of_range,
             suppressed_reports=suppressed,
@@ -344,8 +394,8 @@ class DownsamplePixelIds(Accumulator[DetectorEvents, sc.DataArray]):
 
     def get(self) -> sc.DataArray:
         result = self._inner.get()
-        if self._source_resolution is not None:
-            result.coords[SOURCE_RESOLUTION] = sc.index(self._source_resolution)
+        if self._inference is not None and self._inference.side is not None:
+            result.coords[SOURCE_RESOLUTION] = sc.index(self._inference.side)
         return result
 
     def clear(self) -> None:

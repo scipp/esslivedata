@@ -28,8 +28,8 @@ detector_names = [f'detector_panel_{i}' for i in range(4)]
 #: and this is the view the instrument judges its diffraction pattern from.
 PANEL_IMAGE_RESOLUTION = 640
 #: Side length of one panel's readout grid. Fixed, unlike the Timepix3 panels
-#: of TBL and ODIN, so the ingest is given the stride outright rather than
-#: inferring it from the event ids.
+#: of TBL and ODIN, so the ingest takes the layout from the ``detector_number``
+#: declared in ``factories.py`` rather than inferring it from the event ids.
 PANEL_RESOLUTION = 1280
 
 # Create instrument with detectors and monitors
@@ -51,8 +51,7 @@ register_monitor_workflow_specs(
 for _panel in detector_names:
     instrument.configure_detector_downsampling(
         _panel,
-        resolution=PANEL_IMAGE_RESOLUTION,
-        source_resolution=PANEL_RESOLUTION,
+        resolution={'x': PANEL_IMAGE_RESOLUTION, 'y': PANEL_IMAGE_RESOLUTION},
     )
 
 # Register detector view spec for the panel_xy view

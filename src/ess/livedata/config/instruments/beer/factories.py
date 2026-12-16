@@ -9,6 +9,7 @@ import scipp as sc
 from ess.livedata.config import Instrument
 
 from .specs import detector_pixel_ranges
+from .views import BANK_SIZES
 
 
 def setup_factories(instrument: Instrument) -> None:
@@ -16,7 +17,14 @@ def setup_factories(instrument: Instrument) -> None:
 
     Detector numbers are supplied explicitly rather than loaded from a geometry
     artifact: the logical views need only the pixel numbering, not the pixel
-    positions, and no BEER geometry artifact is registered.
+    positions, and no BEER geometry artifact is registered. They are folded to
+    the bank's ``(panel, y, x)`` layout, panel slowest, as ``detector_number``
+    and the ``axis`` attributes of the pixel offsets in the run files state.
+
+    The reduced-resolution ingest configured in ``specs.py`` decomposes an id
+    exactly as this fold does. ``y`` and ``x`` are the same length and share a
+    block size, so were the two ever swapped, the image would be transposed
+    rather than scrambled.
 
     The bank and panel views are wired via ``add_logical_view`` in ``specs.py``,
     and the beam monitors use the generic monitor workflow, so neither needs a
@@ -27,5 +35,5 @@ def setup_factories(instrument: Instrument) -> None:
             name,
             detector_number=sc.arange(
                 'detector_number', first, last + 1, unit=None, dtype='int32'
-            ),
+            ).fold(dim='detector_number', sizes=BANK_SIZES),
         )

@@ -60,7 +60,7 @@ def _instrument(*, downsample: bool) -> Instrument:
     instrument = Instrument(name='test', detector_names=['det'])
     if downsample:
         instrument.configure_detector_downsampling(
-            'det', resolution=2, source_resolution=4
+            'det', resolution=2, max_source_resolution=4
         )
     else:
         instrument.configure_detector(

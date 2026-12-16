@@ -196,9 +196,9 @@ class Instrument:
     source_metadata: dict[str, SourceMetadata] = field(default_factory=dict)
     dim_titles: dict[str, str] = field(default_factory=dict)
     _detector_numbers: dict[str, sc.Variable] = field(default_factory=dict)
-    #: name -> (target resolution, readout resolution, reconfigurable)
-    _downsampled_detectors: dict[str, tuple[int, int, bool]] = field(
-        default_factory=dict
+    #: name -> (resolution, max_source_resolution), as configure_detector_downsampling
+    _downsampled_detectors: dict[str, tuple[int | Mapping[str, int], int | None]] = (
+        field(default_factory=dict)
     )
     _downsampling_cache: dict[str, DetectorDownsampling] = field(default_factory=dict)
     _nexus_file: str | None = None
@@ -465,27 +465,37 @@ class Instrument:
         self,
         name: str,
         *,
-        resolution: int,
-        source_resolution: int,
-        reconfigurable: bool = False,
+        resolution: int | Mapping[str, int],
+        max_source_resolution: int | None = None,
     ) -> None:
         """
-        Ingest a square detector at reduced resolution.
+        Ingest a detector at reduced resolution.
 
-        Opt-in per detector. Event ids are remapped to a coarser
-        ``resolution`` x ``resolution`` grid in the preprocessor, before pixel
-        grouping, so the full-resolution grid is never materialized. For a
-        4096x4096 panel downsampled to 512x512 this replaces a 16.7-million-bin
-        group-and-merge per update with a 262-thousand-bin grouping.
+        Opt-in per detector. Event ids are remapped to a coarser grid in the
+        preprocessor, before pixel grouping, so the full-resolution grid is
+        never materialized. For a 4096x4096 panel downsampled to 512x512 this
+        replaces a 16.7-million-bin group-and-merge per update with a
+        262-thousand-bin grouping.
 
-        Remapping needs the side length of the grid the detector is streaming.
-        A ``reconfigurable`` readout changes it during operation and announces
-        it on no stream we consume, so the preprocessor infers it from the
-        observed event ids and follows it when it changes; see
-        :class:`~ess.livedata.preprocessors.downsample_pixel_ids.DownsamplePixelIds`.
-        Counts taken at different source resolutions are not commensurable, so
-        a change resets the cumulative accumulators, exactly as a detector move
-        does. What the declared grid is trusted for, and why, is
+        The type of ``resolution`` selects how the preprocessor learns the
+        layout of the grid the detector streams:
+
+        - ``int``: a square readout that is reconfigured during operation and
+          announces it on no stream we consume. The preprocessor infers the
+          streamed side length from the observed event ids and follows it when
+          it changes; see
+          :class:`~ess.livedata.preprocessors.downsample_pixel_ids.DownsamplePixelIds`.
+          Counts taken at different source resolutions are not commensurable,
+          so a change resets the cumulative accumulators, exactly as a
+          detector move does. ``max_source_resolution`` is required.
+        - ``Mapping[str, int]``: a fixed readout. Its layout is the declared
+          ``detector_number``, which must therefore be present, and the mapping
+          gives the target size per named dim of it, e.g.
+          ``{'y': 250, 'x': 250}``. Dims omitted keep their full size. Each
+          target size must divide the declared one. ``max_source_resolution`` must
+          not be given.
+
+        What the declared grid is trusted for, and why, is
         :func:`~ess.livedata.config.detector_downsampling.resolve_downsampling`.
 
         Only meaningful for logical views, which address pixels by index. A
@@ -497,41 +507,52 @@ class Instrument:
         name:
             Name of the detector (must be in ``self.detector_names``).
         resolution:
-            Side length of the target grid.
-        source_resolution:
-            The detector's readout grid, and where ``reconfigurable`` the
-            largest it can be, which also bounds the inference so that a
-            corrupt id cannot raise it. A hardware fact, which is why it is
-            stated here rather than read from the geometry file: that file
-            records one past configuration of a setting that may change during
-            operation. Must be ``resolution`` times a power of two, since the
-            inference reaches candidates by doubling; see
-            ``is_reachable_resolution``. Required of a fixed readout too,
-            which strictly needs only to tile, since no detector has yet
-            wanted the difference.
-        reconfigurable:
-            Whether the readout resolution changes during operation. Leave it
-            False wherever it does not: the inference exists to track a setting
-            that moves, and where nothing moves it can only cost a wrong stride
-            until enough ids have been seen.
+            Side length of the square target grid, or target size per dim.
+        max_source_resolution:
+            Inferred readout only: the largest side length the hardware can
+            read out, which bounds the inference so that a corrupt id cannot
+            raise it. A hardware fact, which is why it is stated here rather
+            than read from the geometry file: that file records one past
+            configuration of a setting that changes during operation. Must be
+            ``resolution`` times a power of two, since the inference reaches
+            candidates by doubling; see ``is_reachable_resolution``.
         """
         if name not in self.detector_names:
             raise ValueError(
                 f"Detector {name} not in declared detector_names. "
                 f"Available detectors: {self.detector_names}"
             )
-        if resolution <= 0:
-            raise ValueError(f"resolution must be positive, got {resolution}")
-        if not is_reachable_resolution(source_resolution, resolution):
-            raise ValueError(
-                f"source_resolution {source_resolution} must be the resolution "
-                f"{resolution} times a power of two, for detector {name}."
-            )
-        self._downsampled_detectors[name] = (
-            resolution,
-            source_resolution,
-            reconfigurable,
-        )
+        if isinstance(resolution, Mapping):
+            if max_source_resolution is not None:
+                raise ValueError(
+                    f"Detector {name}: max_source_resolution applies only to an "
+                    "inferred readout (int resolution). A fixed readout takes "
+                    "its layout from the declared detector_number."
+                )
+            if not resolution or not all(
+                isinstance(size, int) and not isinstance(size, bool) and size > 0
+                for size in resolution.values()
+            ):
+                raise ValueError(
+                    "resolution must give positive integer sizes, got "
+                    f"{dict(resolution)}"
+                )
+            resolution = dict(resolution)
+        else:
+            if resolution <= 0:
+                raise ValueError(f"resolution must be positive, got {resolution}")
+            if max_source_resolution is None:
+                raise ValueError(
+                    f"Detector {name}: an inferred readout (int resolution) "
+                    "needs max_source_resolution, the largest it can be."
+                )
+            if not is_reachable_resolution(max_source_resolution, resolution):
+                raise ValueError(
+                    f"max_source_resolution {max_source_resolution} must be the "
+                    f"resolution {resolution} times a power of two, for "
+                    f"detector {name}."
+                )
+        self._downsampled_detectors[name] = (resolution, max_source_resolution)
 
     def get_downsampling(self, name: str) -> DetectorDownsampling | None:
         """
@@ -547,12 +568,11 @@ class Instrument:
         if configured is None:
             return None
         if (cached := self._downsampling_cache.get(name)) is None:
-            resolution, source_resolution, reconfigurable = configured
+            resolution, max_source_resolution = configured
             cached = resolve_downsampling(
                 name,
                 resolution,
-                source_resolution,
-                reconfigurable,
+                max_source_resolution,
                 self._detector_numbers.get(name),
             )
             self._downsampling_cache[name] = cached

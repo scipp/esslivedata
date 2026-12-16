@@ -18,7 +18,7 @@ from ess.livedata.workflows.monitor_workflow_specs import (
 )
 
 from .streams_parsed import PARSED_STREAMS
-from .views import get_bank_view, get_panel_counts_view, get_panel_view
+from .views import BANK_SIZES, INGEST_RESOLUTION, PANEL_VIEW_FACTOR, get_panel_view
 
 #: Contiguous pixel-ID range per detector bank, matching ``detector_number`` in
 #: the NeXus baseline. On the wire the banks are the sources ``detector_a``
@@ -81,15 +81,23 @@ register_monitor_workflow_specs(
     instrument, monitor_names, params=TOAOnlyMonitorDataParams
 )
 
+for _bank in detector_names:
+    instrument.configure_detector_downsampling(_bank, resolution=INGEST_RESOLUTION)
+
+#: Pixel size of the ingested grid, in mm; the bank's pixels are 1 mm.
+_INGEST_PIXEL_MM = BANK_SIZES['x'] // INGEST_RESOLUTION['x']
+
 # The whole-bank image, rather than the per-panel breakdown, carries each bank's
 # NICOS devices.
 instrument.add_logical_view(
     name='bank_view',
     title='Detector Bank',
-    description='Bank image, summed over the 12 panels and binned to 4 mm pixels.',
+    description=(
+        f"Bank image, summed over the {BANK_SIZES['panel']} panels, in"
+        f' {_INGEST_PIXEL_MM} mm pixels.'
+    ),
     source_names=detector_names,
-    transform=get_bank_view,
-    reduction_dim=['panel', 'y_bin', 'x_bin'],
+    reduction_dim='panel',
     # The NeXus baseline numbers y from the top of the bank.
     reverse=('y',),
     device_outputs=DETECTOR_VIEW_DEVICES,
@@ -98,7 +106,10 @@ instrument.add_logical_view(
 instrument.add_logical_view(
     name='panel_view',
     title='Detector Panels',
-    description='Per-panel images of a bank, binned to 8 mm pixels.',
+    description=(
+        'Per-panel images of a bank, in'
+        f' {_INGEST_PIXEL_MM * PANEL_VIEW_FACTOR} mm pixels.'
+    ),
     source_names=detector_names,
     transform=get_panel_view,
     reduction_dim=['y_bin', 'x_bin'],
@@ -111,10 +122,9 @@ instrument.add_logical_view(
 instrument.add_logical_view(
     name='panel_counts',
     title='Panel Counts',
-    description='Total counts in each of the 12 panels of a bank.',
+    description=f"Total counts in each of the {BANK_SIZES['panel']} panels of a bank.",
     source_names=detector_names,
-    transform=get_panel_counts_view,
-    reduction_dim='pixel',
+    reduction_dim=['y', 'x'],
     output_ndim=1,
     roi_support=False,
 )
