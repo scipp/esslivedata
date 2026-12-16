@@ -19,7 +19,7 @@ from ess.livedata.workflows.monitor_workflow_specs import (
 from .streams_parsed import PARSED_STREAMS
 
 # Detector panel names
-detector_names = ['detector_panel_0', 'detector_panel_1', 'detector_panel_2']
+detector_names = [f'detector_panel_{i}' for i in range(4)]
 
 #: Side length one panel is ingested at, a 2x2 binning of the readout. At full
 #: resolution a panel publishes 26 MB per update and costs hundreds of
