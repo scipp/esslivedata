@@ -19,6 +19,7 @@ from .specs import (
     BifrostQMapParams,
     DetectorRatemeterParams,
     DetectorRatemeterRegionParams,
+    ElasticMonitorQMapParams,
 )
 
 # Q-vector basis for Q-map calculations
@@ -33,11 +34,6 @@ def setup_factories(instrument: Instrument) -> None:
     """Initialize BIFROST-specific factories and workflows."""
     # Lazy imports
     import sciline
-    import scippnexus as snx
-    from ess.bifrost.data import (
-        lookup_table_simulation,
-        simulated_elastic_incoherent_with_phonon,
-    )
     from ess.bifrost.live import (
         BifrostQCutWorkflow,
         CutAxis,
@@ -45,25 +41,33 @@ def setup_factories(instrument: Instrument) -> None:
         CutAxis2,
         CutData,
     )
-    from ess.bifrost.types import NeXusDetectorNames
+    from ess.bifrost.single_crystal import BifrostBraggPeakMonitorWorkflow
+    from ess.bifrost.single_crystal.types import (
+        IntensityQparQperp,
+        QParallelBins,
+        QPerpendicularBins,
+    )
     from ess.reduce.nexus.types import (
         Filename,
         NeXusData,
         SampleRun,
     )
     from ess.reduce.uncertainty import UncertaintyBroadcastMode
-    from ess.reduce.unwrap import LookupTableFilename
+    from ess.reduce.unwrap import PulsePeriod
     from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold
     from ess.spectroscopy.types import (
-        InstrumentAngle,
-        PreopenNeXusFile,
+        ElasticMonitor,
+        NormalizationMonitor,
         ProtonCharge,
-        SampleAngle,
+        WavelengthMonitor,
     )
     from scippnexus import NXdetector
 
+    from ess.livedata.config.source_pulses import SOURCE_PERIOD_COORD
     from ess.livedata.preprocessors.accumulation_mode import Cumulative, Current
     from ess.livedata.preprocessors.accumulators import make_no_copy_accumulator_pair
+    from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
+    from ess.livedata.workflows.lut_context import detector_lookup_table
     from ess.livedata.workflows.stream_processor_workflow import (
         StreamProcessorWorkflow,
     )
@@ -72,20 +76,6 @@ def setup_factories(instrument: Instrument) -> None:
 
     # Configure detector
     instrument.configure_detector('unified_detector', detector_number=detector_number)
-
-    # Bifrost device streams (merged RBV/VAL/DMOV) feeding typed Sciline keys
-    # on the cut-workflow graph. The keys are ordinary parameters of the cut
-    # workflow, so each job's gate follows from whether its graph reaches them —
-    # the Q-maps do, the detector view (sums over banks) and the ratemeter
-    # (counts-only) do not.
-    instrument.offer_context_stream(
-        stream_name='detector_tank_angle',
-        workflow_key=InstrumentAngle[SampleRun],
-    )
-    instrument.offer_context_stream(
-        stream_name='sample_rotation',
-        workflow_key=SampleAngle[SampleRun],
-    )
 
     # Create base reduction workflow
     (
@@ -117,29 +107,43 @@ def setup_factories(instrument: Instrument) -> None:
             ),
         )
 
+    def _pulse_period_of_events(
+        events: NeXusData[NXdetector, SampleRun],
+    ) -> PulsePeriod[SampleRun]:
+        return PulsePeriod[SampleRun](events.coords[SOURCE_PERIOD_COORD])
+
     # Q-map workflow factories
     @cache
     def _init_q_cut_workflow() -> sciline.Pipeline:
-        """Initialize a Bifrost Q-cut workflow with common parameters."""
-        fname = simulated_elastic_incoherent_with_phonon()
-        with snx.File(fname) as f:
-            detector_names = list(f['entry/instrument'][snx.NXdetector])
-            monitor_names = list(f['entry/instrument'][snx.NXmonitor])
+        """Initialize a Bifrost Q-cut workflow with common parameters.
+
+        Geometry comes from the artifact. The workflow build fills its
+        motor-driven transforms (tank angle, goniometers, sample rotation) from
+        the motor streams, and the incident wavelength comes from the streamed
+        detector lookup table.
+        """
         workflow = BifrostQCutWorkflow()
-        workflow[NeXusDetectorNames] = detector_names
-        workflow[Filename[SampleRun]] = fname
-        workflow[LookupTableFilename] = lookup_table_simulation()
+        workflow[Filename[SampleRun]] = str(get_nexus_geometry_filename('bifrost'))
+        workflow.insert(detector_lookup_table)
+        # BifrostQCutWorkflow derives PulsePeriod from the source pulse pattern in
+        # the file. The events carry the period they were rebinned to.
+        workflow.insert(_pulse_period_of_events)
         # BifrostQCutWorkflow looks up the detector threshold under the hardcoded
-        # key 'detector' (NeXusDetectorName('detector')); monitors are looked up
-        # by their actual NeXus component name.
-        workflow[LookupTableRelativeErrorThreshold] = {
-            'detector': float('inf'),
-            **{name: float('inf') for name in monitor_names},
-        }
-        workflow[PreopenNeXusFile] = PreopenNeXusFile(True)
-        # ProtonCharge is not used in streaming normalization, set to 1. Revisit once
-        # there is a established stream for this.
-        workflow[ProtonCharge[SampleRun]] = sc.scalar(1.0, unit='pC')
+        # key 'detector' (NeXusDetectorName('detector')).
+        workflow[LookupTableRelativeErrorThreshold] = {'detector': float('inf')}
+        # How to normalize is undecided (#1364), so the Q-maps show counts scaled
+        # by a constant: a flat monitor spanning every incident wavelength makes
+        # the monitor term the inverse width of its range, and the proton-charge
+        # term is 1 pC. Neither is read from the file or streamed.
+        workflow[WavelengthMonitor[SampleRun, NormalizationMonitor]] = sc.DataArray(
+            sc.ones(dims=['incident_wavelength'], shape=[1], unit='counts'),
+            coords={
+                'incident_wavelength': sc.array(
+                    dims=['incident_wavelength'], values=[0.0, 100.0], unit='angstrom'
+                )
+            },
+        )
+        workflow[ProtonCharge[SampleRun]] = sc.DataArray(sc.scalar(1.0, unit='pC'))
         workflow[UncertaintyBroadcastMode] = UncertaintyBroadcastMode.drop
         return workflow
 
@@ -216,6 +220,38 @@ def setup_factories(instrument: Instrument) -> None:
         wf[CutAxis1] = axis1
         wf[CutAxis2] = axis2
         return _make_cut_stream_processor(wf)
+
+    @specs.elastic_monitor_qmap_handle.attach_factory()
+    def _elastic_monitor_qmap_workflow(
+        params: ElasticMonitorQMapParams,
+    ) -> StreamProcessorWorkflow:
+        """Map the elastic monitor's events in Q.
+
+        The map is accumulated here rather than emitted as a scalar for the
+        dashboard's correlation histogram to bin: the full wavelength band puts
+        a distribution of Q in every update, not a scalar, and over a multi-day
+        run a timeseries would grow without bound where a histogram does not.
+
+        Geometry comes from the artifact, with the tank angle (which places the
+        monitor, and is a4) and the sample motors (a3) filled from the motor
+        streams. The workflow converts with the detector lookup table, looked
+        up at the monitor's own flight path, which BIFROST's declared detector
+        range covers.
+        """
+        wf = BifrostBraggPeakMonitorWorkflow()
+        wf[Filename[SampleRun]] = str(get_nexus_geometry_filename('bifrost'))
+        wf.insert(detector_lookup_table)
+        wf[LookupTableRelativeErrorThreshold] = {'detector': float('inf')}
+        wf[QParallelBins] = params.q_parallel_edges.get_edges().rename(Q='Q_parallel')
+        wf[QPerpendicularBins] = params.q_perpendicular_edges.get_edges().rename(
+            Q='Q_perpendicular'
+        )
+        return StreamProcessorWorkflow(
+            wf,
+            dynamic_keys={'elastic_monitor': NeXusData[ElasticMonitor, SampleRun]},
+            target_keys={'q_map': IntensityQparQperp[SampleRun]},
+            accumulators=(IntensityQparQperp[SampleRun],),
+        )
 
 
 def _create_base_reduction_workflow():

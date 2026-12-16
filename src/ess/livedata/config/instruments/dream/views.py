@@ -237,8 +237,9 @@ def _image_order(source_name: str, component: str, group: str) -> tuple[str, str
     """Return the (y, x) order of the per-component dim and the grouping dim.
 
     The mantle puts the grouping (azimuth) on y, so that strips, which run along
-    the beam, are horizontal as in ICD Fig. 15. The other banks follow the ICD
-    figures with the grouping on x.
+    the beam, are horizontal as in ICD Fig. 15. The ICD numbers this grouping from
+    the top; the mantle views registered in ``specs.py`` reverse it so lab +y is up.
+    The other banks follow the ICD figures with the grouping on x.
     """
     if source_name == 'mantle_detector':
         return group, component

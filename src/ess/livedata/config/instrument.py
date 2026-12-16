@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections import UserDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ess.reduce.nexus.types import SourcePulsePattern
+
+    from ess.livedata.workflows.detector_view import (
+        LogicalViewConfig as ScilineLogicalViewConfig,
+    )
     from ess.livedata.workflows.detector_view_specs import SpectrumViewSpec
 
 import pydantic
@@ -24,6 +29,7 @@ from .detector_downsampling import (
     is_reachable_resolution,
     resolve_downsampling,
 )
+from .source_pulses import NI_ACQ_START_PV, source_pulses_from_env
 from .stream import (
     NO_DEFAULT,
     AxisRange,
@@ -88,6 +94,21 @@ class LogicalViewConfig:
     reduction_dim: str | list[str] | None = None
     spectrum_view: SpectrumViewSpec | None = None
     wavelength: bool = False
+    reverse: Sequence[str] | Mapping[str, Sequence[str]] = ()
+
+    def view_config(self) -> ScilineLogicalViewConfig:
+        """Return the detector-view workflow's configuration of this view."""
+        from ess.livedata.workflows.detector_view import (
+            LogicalViewConfig as ScilineLogicalViewConfig,
+        )
+
+        return ScilineLogicalViewConfig(
+            transform=self.transform,
+            reduction_dim=self.reduction_dim,
+            roi_support=self.roi_support,
+            spectrum_view=self.spectrum_view,
+            reverse=self.reverse,
+        )
 
 
 class InstrumentRegistry(UserDict[str, 'Instrument']):
@@ -164,6 +185,12 @@ class Instrument:
     #: few microseconds at the default. Default 1 us is tight; loosen
     #: per-instrument once real readback noise is measured.
     chopper_delay_atol_ns: float = 1000.0
+    #: Fixed source pulse pattern overriding :attr:`source_pulse_stream`, read
+    #: from the environment of each process. ``None`` if unset, which leaves the
+    #: pattern to the stream. See :mod:`~ess.livedata.config.source_pulses`.
+    source_pulses_override: SourcePulsePattern | None = field(
+        default_factory=source_pulses_from_env
+    )
     workflow_factory: WorkflowFactory = field(default_factory=WorkflowFactory)
     streams: dict[str, Stream] = field(default_factory=dict)
     source_metadata: dict[str, SourceMetadata] = field(default_factory=dict)
@@ -175,7 +202,6 @@ class Instrument:
     )
     _downsampling_cache: dict[str, DetectorDownsampling] = field(default_factory=dict)
     _nexus_file: str | None = None
-    _detector_group_names: dict[str, str] = field(default_factory=dict)
     _timeseries_workflow_handle: SpecHandle | None = field(default=None, init=False)
     _wavelength_lut_handle: SpecHandle | None = field(default=None, init=False)
     _logical_views: list[LogicalViewConfig] = field(default_factory=list, init=False)
@@ -229,6 +255,24 @@ class Instrument:
             for name, stream in self.streams.items()
             if isinstance(stream, F144Stream)
         }
+
+    @property
+    def source_pulse_stream(self) -> str | None:
+        """Name of the timing stream the source pulse pattern is derived from.
+
+        The f144 stream of :data:`~ess.livedata.config.source_pulses.NI_ACQ_START_PV`,
+        ``None`` if the instrument has no such stream. :attr:`source_pulses_override`
+        takes precedence over it. Without either, the source has a pulse on every
+        14 Hz tick.
+        """
+        return next(
+            (
+                name
+                for name, stream in self.f144_streams.items()
+                if stream.source == NI_ACQ_START_PV
+            ),
+            None,
+        )
 
     @property
     def devices(self) -> dict[str, Device]:
@@ -417,15 +461,6 @@ class Instrument:
                 ) from e
         return self._nexus_file
 
-    def get_detector_group_name(self, name: str) -> str:
-        """
-        Get the group name for a detector, defaulting to the detector name.
-
-        If the NXdetector is inside an NXdetector_group, this returns the combination of
-        the group name and the detector name. Otherwise, just the detector name.
-        """
-        return self._detector_group_names.get(name, name)
-
     def configure_detector_downsampling(
         self,
         name: str,
@@ -527,8 +562,6 @@ class Instrument:
         self,
         name: str,
         detector_number: sc.Variable | None = None,
-        *,
-        detector_group_name: str | None = None,
     ) -> None:
         """
         Configure detector-specific metadata.
@@ -539,8 +572,6 @@ class Instrument:
             Name of the detector (must be in self.detector_names).
         detector_number
             Optional explicit detector_number array (e.g., computed arrays for NMX).
-        detector_group_name
-            Optional detector group name for nexus file loading.
         """
         if name not in self.detector_names:
             raise ValueError(
@@ -549,16 +580,12 @@ class Instrument:
             )
         if detector_number is not None:
             self._detector_numbers[name] = detector_number
-            return
-        if detector_group_name is not None:
-            group_name = f'{detector_group_name}/{name}'
-            self._detector_group_names[name] = group_name
 
     def _load_detector_from_nexus(self, name: str) -> None:
         """Load detector_number from nexus file."""
         candidate = snx.load(
             self.nexus_file,
-            root=f'entry/instrument/{self.get_detector_group_name(name)}/detector_number',
+            root=f'entry/instrument/{name}/detector_number',
         )
         if not isinstance(candidate, sc.Variable):
             raise ValueError(
@@ -764,6 +791,7 @@ class Instrument:
         output_ndim: int | None = None,
         output_template: sc.DataArray | None = None,
         reduction_dim: str | list[str] | None = None,
+        reverse: Sequence[str] | Mapping[str, Sequence[str]] = (),
         spectrum_view: SpectrumViewSpec | None = None,
         device_outputs: dict[str, str] | None = None,
         wavelength: bool = False,
@@ -775,6 +803,14 @@ class Instrument:
         configuration for later factory attachment during load_factories().
         Parameters other than those below are as for
         :meth:`register_detector_view`, which registers the spec.
+
+        A 2D output is plotted with ``dims[0]`` vertical and ``dims[-1]``
+        horizontal, index 0 at the bottom left. Orient the image as the detector
+        is seen from the sample: lab +y up, and for a forward detector (looking
+        downstream) screen-right is lab -x, since NeXus x points left. Geometry
+        files often number pixels from the top or from +x, so check each axis
+        against the file's pixel positions (``tests/helpers/logical_view.py``)
+        and fix directions with ``reverse``, not in ``transform``.
 
         Parameters
         ----------
@@ -791,6 +827,12 @@ class Instrument:
             Dimension(s) to sum over after applying transform. If specified,
             enables proper ROI support by tracking which input pixels contribute
             to each output pixel.
+        reverse:
+            Output dimension(s) whose order is reversed, applied after the
+            ``reduction_dim`` sum: for all sources, or as a mapping from source name
+            to dims for sources that differ. It costs only the output's bin
+            indices per batch, while reversing in ``transform`` would cost every
+            input pixel's.
         wavelength:
             Offer wavelength mode in addition to TOA. The view then takes its
             pixels, and their positions, from the instrument's geometry file
@@ -809,6 +851,13 @@ class Instrument:
             make_detector_view_params,
         )
 
+        if isinstance(reverse, Mapping) and (
+            unknown := set(reverse) - set(source_names)
+        ):
+            raise ValueError(
+                f"Logical view '{name}' reverses dims for unknown sources "
+                f"{sorted(unknown)}; its sources are {list(source_names)}."
+            )
         # Without ``wavelength`` a view runs on ``InstrumentDetectorSource``,
         # which carries no geometry, so there is no Ltotal to index a wavelength
         # lookup table with. Offering the mode would fail at job start.
@@ -842,9 +891,17 @@ class Instrument:
                 reduction_dim=reduction_dim,
                 spectrum_view=spectrum_view,
                 wavelength=wavelength,
+                reverse=reverse,
             )
         )
         return handle
+
+    def get_logical_view(self, name: str) -> LogicalViewConfig:
+        """Return the configuration of the logical view registered as ``name``."""
+        for config in self._logical_views:
+            if config.name == name:
+                return config
+        raise KeyError(f"No logical view named '{name}' in {self.name}.")
 
     def register_spec(
         self,
@@ -967,18 +1024,10 @@ class Instrument:
                 InstrumentDetectorSource,
                 NeXusDetectorSource,
             )
-            from ess.livedata.workflows.detector_view import (
-                LogicalViewConfig as ScilineLogicalViewConfig,
-            )
 
             for config in self._logical_views:
                 handle = self._logical_view_handles[config.name]
-                view_config = ScilineLogicalViewConfig(
-                    transform=config.transform,
-                    reduction_dim=config.reduction_dim,
-                    roi_support=config.roi_support,
-                    spectrum_view=config.spectrum_view,
-                )
+                view_config = config.view_config()
                 factory = DetectorViewFactory(
                     data_source=(
                         NeXusDetectorSource(self.nexus_file)

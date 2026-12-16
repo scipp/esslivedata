@@ -1,0 +1,153 @@
+{
+    "sliders": [
+        {
+            "stream_name": "he3_bank_0/z_distance",
+            "label": "He3 bank 0 distance (m)",
+            "min": -5.0,
+            "max": 5.0,
+            "step": 0.1,
+            "initial": 0.0,
+            "publish_rate_hz": 1.0
+        },
+        {
+            "stream_name": "he3_bank_1/z_distance",
+            "label": "He3 bank 1 distance (m)",
+            "min": -5.0,
+            "max": 5.0,
+            "step": 0.1,
+            "initial": 0.2,
+            "publish_rate_hz": 1.0
+        },
+        {
+            "stream_name": "multiblade/z_distance",
+            "label": "Multiblade distance (m)",
+            "min": -5.0,
+            "max": 5.0,
+            "step": 0.1,
+            "initial": 2.5,
+            "publish_rate_hz": 1.0
+        },
+        {
+            "stream_name": "ngem/z_distance",
+            "label": "nGEM distance (m)",
+            "min": -5.0,
+            "max": 5.0,
+            "step": 0.1,
+            "initial": 2.0,
+            "publish_rate_hz": 1.0
+        },
+        {
+            "label": "Filter changer 3 position, carries beam monitor (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "filter_changer_3/value",
+            "target_stream": "filter_changer_3/target_value",
+            "idle_stream": "filter_changer_3/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "label": "Adjustable collimator horizontal position (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "adjustable_collimator_horizontal/value",
+            "target_stream": "adjustable_collimator_horizontal/target_value",
+            "idle_stream": "adjustable_collimator_horizontal/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "label": "Adjustable collimator vertical position (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "adjustable_collimator_vertical/value",
+            "target_stream": "adjustable_collimator_vertical/target_value",
+            "idle_stream": "adjustable_collimator_vertical/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "label": "Attenuator changer position (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "attenuator_changer/value",
+            "target_stream": "attenuator_changer/target_value",
+            "idle_stream": "attenuator_changer/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "label": "Filter changer 1 position (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "filter_changer_1/value",
+            "target_stream": "filter_changer_1/target_value",
+            "idle_stream": "filter_changer_1/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "label": "Filter changer 2 position (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "filter_changer_2/value",
+            "target_stream": "filter_changer_2/target_value",
+            "idle_stream": "filter_changer_2/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "label": "Pinhole changer position (mm)",
+            "min": -1000.0,
+            "max": 1000.0,
+            "step": 10.0,
+            "initial": 0.0,
+            "value_stream": "pinhole_changer/value",
+            "target_stream": "pinhole_changer/target_value",
+            "idle_stream": "pinhole_changer/idle_flag",
+            "ramp_seconds": 3.0
+        },
+        {
+            "stream_name": "bwc_1/rotation_speed_setpoint",
+            "label": "BW chopper 1 speed setpoint (Hz)",
+            "min": -14.0,
+            "max": -7.0,
+            "step": 7.0,
+            "initial": -14.0
+        },
+        {
+            "stream_name": "bwc_2/rotation_speed_setpoint",
+            "label": "BW chopper 2 speed setpoint (Hz)",
+            "min": -14.0,
+            "max": -7.0,
+            "step": 7.0,
+            "initial": -14.0
+        },
+        {
+            "stream_name": "bwc_1/delay",
+            "label": "BW chopper 1 delay readback (ns)",
+            "min": 0.0,
+            "max": 71428000.0,
+            "step": 1000.0,
+            "initial": 42520000.0,
+            "noise_stddev": 100.0,
+            "publish_rate_hz": 5.0
+        },
+        {
+            "stream_name": "bwc_2/delay",
+            "label": "BW chopper 2 delay readback (ns)",
+            "min": 0.0,
+            "max": 71428000.0,
+            "step": 1000.0,
+            "initial": 29464000.0,
+            "noise_stddev": 100.0,
+            "publish_rate_hz": 5.0
+        }
+    ]
+}

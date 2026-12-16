@@ -12,9 +12,11 @@ import scipp as sc
 #: Logical shape of one BEER detector bank, from ``detector_number`` in the
 #: NeXus baseline: 12 panels stacked over 19 mm of depth, each 1000x1000 pixels
 #: of 1 mm. The panel axis is the one the instrument team sums over to go from
-#: per-panel to per-bank images. The two spatial axes are equally sized, so the
-#: file does not reveal which of them ``x_pixel_offset`` indexes; a swap would
-#: transpose the images and nothing else.
+#: per-panel to per-bank images. Pixel IDs count up fastest along
+#: ``x_pixel_offset``, then ``y_pixel_offset``, then panel, as the ``axis``
+#: attributes of the offsets in the file state. The file numbers ``y`` from the
+#: top of the bank and ``x`` so that, seen from the sample, index 0 is on the
+#: left; the views registered in ``specs.py`` reverse ``y`` to put the top up.
 BANK_SIZES = {'panel': 12, 'y': 1000, 'x': 1000}
 
 #: Spatial downsampling factors. They bound each view's screen -- and hence the

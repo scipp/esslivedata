@@ -14,6 +14,8 @@ from streaming_data_types import eventdata_ev44
 from ess.livedata import Message, MessageSource, Service, StreamId, StreamKind
 from ess.livedata.config import config_names
 from ess.livedata.config.config_loader import load_config
+from ess.livedata.config.instrument import instrument_registry
+from ess.livedata.config.instruments import get_config
 from ess.livedata.config.streams import stream_kind_to_topic
 from ess.livedata.core import IdentityProcessor
 from ess.livedata.core.timestamp import Timestamp
@@ -26,6 +28,10 @@ from ess.livedata.kafka.sink import (
 )
 from ess.livedata.kafka.sink_serializers import Da00Serializer
 from ess.livedata.logging_config import configure_logging
+from ess.livedata.services.fake_source_pulses import (
+    FakeSourcePulses,
+    fake_source_pulses,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -52,12 +58,30 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
         *,
         interval_ns: int = int(1e9 / 14),
         instrument: str,
-        num_monitors: int = 2,
+        num_monitors: int | None = None,
         nexus_file: str | None = None,
     ):
+        """
+        Parameters
+        ----------
+        num_monitors:
+            Number of fake monitors, published as ``monitor1``, ``monitor2``, ...
+            The dev stream mapping assigns these to the instrument's monitors in
+            declaration order. Defaults to the number of declared monitors, so
+            every monitor workflow receives data. Ignored with ``nexus_file``.
+        """
         self._rng = np.random.default_rng()
         self._interval_ns = interval_ns
+        get_config(instrument)
+        if num_monitors is None:
+            num_monitors = len(instrument_registry[instrument].monitors)
         self._num_monitors = max(1, min(10, num_monitors))  # Clamp between 1 and 10
+        source_pulses = fake_source_pulses()
+        self._pulses = (
+            None
+            if source_pulses.ticks_per_pulse == 1
+            else FakeSourcePulses(source_pulses, self._rng)
+        )
         self._bank_scales: dict[str, float] = {}
 
         nexus_data = (
@@ -94,7 +118,10 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
             }
 
         self._nexus_data = nexus_data
-        self._last_message_time = {name: time.time_ns() for name in monitor_names}
+        start = time.time_ns()
+        if self._pulses is not None:
+            start = self._pulses.next_tick_ns(start)
+        self._last_message_time = dict.fromkeys(monitor_names, start)
         self._offset = dict.fromkeys(monitor_names, 0)
 
     def _make_normal(self, mean: float, std: float, size: int) -> np.ndarray:
@@ -159,7 +186,13 @@ class FakeMonitorSource(MessageSource[sc.Variable | sc.Dataset]):
                 value=ds,
             )
 
-        toa = self._make_normal(mean=int(1e6 * mean_ms), std=10_000_000, size=size)
+        toa = (
+            self._make_normal(mean=int(1e6 * mean_ms), std=10_000_000, size=size)
+            if self._pulses is None
+            else self._pulses.event_time_offsets(
+                etz_ns=timestamp.to_ns(), size=size, mean_ns=1e6 * mean_ms
+            )
+        )
         var = sc.array(dims=['time_of_arrival'], values=toa, unit='ns')
         return Message(
             timestamp=timestamp,
@@ -218,7 +251,7 @@ def run_service(
     *,
     instrument: str,
     mode: Literal['ev44', 'da00'],
-    num_monitors: int = 2,
+    num_monitors: int | None = None,
     nexus_file: str | None = None,
     log_level: int = logging.INFO,
 ) -> NoReturn:
@@ -279,10 +312,13 @@ def main() -> NoReturn:
     parser.add_argument(
         '--num-monitors',
         type=int,
-        default=2,
+        default=None,
         choices=range(1, 11),
         metavar='1-10',
-        help='Number of monitors to simulate (1-10, default: 2)',
+        help=(
+            'Number of monitors to simulate. If unset, one per monitor the '
+            'instrument declares'
+        ),
     )
     args = vars(parser.parse_args())
 

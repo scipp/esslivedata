@@ -33,14 +33,6 @@ from .detector_view_specs import (
 )
 from .workflow_factory import SpecHandle
 
-_TOA_EDGES_DESCRIPTION = (
-    "Time of arrival (TOA) is the time elapsed since the most recent source "
-    "pulse. These edges define the histogram bins in TOA mode. The default "
-    f"range spans one pulse period of the 14 Hz ESS source "
-    f"(0 to {parameter_models.ESS_PULSE_PERIOD_MS} ms); events outside the "
-    "range are excluded from the histogram."
-)
-
 
 class MonitorDataParamsBase(pydantic.BaseModel, abc.ABC):
     """Common interface for monitor histogram parameter models.
@@ -77,16 +69,7 @@ class _MonitorTOAFields(pydantic.BaseModel):
     so a both-modes model cannot silently inherit TOA as the answer.
     """
 
-    toa_edges: parameter_models.TOAEdges = pydantic.Field(
-        title="Time of Arrival Edges",
-        description=_TOA_EDGES_DESCRIPTION,
-        default=parameter_models.TOAEdges(
-            start=0.0,
-            stop=parameter_models.ESS_PULSE_PERIOD_MS,
-            num_bins=100,
-            unit=parameter_models.TimeUnit.MS,
-        ),
-    )
+    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field()
     toa_range: parameter_models.TOARange = pydantic.Field(
         title="Time of Arrival Range",
         description="Time of arrival range filter.",

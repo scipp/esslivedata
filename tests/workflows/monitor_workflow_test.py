@@ -9,7 +9,9 @@ from pathlib import Path
 import h5py
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.config.spectral_coords import (
     SPECTRAL_RANGE_HIGH_COORD,
     SPECTRAL_RANGE_LOW_COORD,
@@ -17,9 +19,9 @@ from ess.livedata.config.spectral_coords import (
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.parameter_models import (
-    ESS_PULSE_PERIOD_MS,
     TimeUnit,
     TOAEdges,
+    TOAEdgesUnit,
     TOARange,
     WavelengthEdges,
     WavelengthRangeFilter,
@@ -46,8 +48,7 @@ from ess.livedata.workflows.monitor_workflow_specs import (
 from ess.livedata.workflows.monitor_workflow_types import (
     AccumulatedMonitorHistogram,
     HistogramEdges,
-    HistogramRangeHigh,
-    HistogramRangeLow,
+    HistogramRange,
     MonitorHistogram,
 )
 from ess.livedata.workflows.wavelength_lut_workflow_specs import (
@@ -66,9 +67,9 @@ class TestMonitorDataParams:
         # Default coordinate mode is TOA
         assert params.coordinate_mode.mode == 'toa'
         assert params.toa_edges.start == 0.0
-        assert params.toa_edges.stop == ESS_PULSE_PERIOD_MS
+        assert params.toa_edges.stop == 1.0
         assert params.toa_edges.num_bins == 100
-        assert params.toa_edges.unit == TimeUnit.MS
+        assert params.toa_edges.unit == TOAEdgesUnit.SOURCE_PERIOD
         # Ratemeter defaults
         assert params.toa_range.enabled is False
         assert params.toa_range.start == 0.0
@@ -80,14 +81,14 @@ class TestMonitorDataParams:
             start=10.0,
             stop=50.0,
             num_bins=200,
-            unit=TimeUnit.US,
+            unit=TOAEdgesUnit.US,
         )
         params = MonitorDataParams(toa_edges=custom_edges)
 
         assert params.toa_edges.start == 10.0
         assert params.toa_edges.stop == 50.0
         assert params.toa_edges.num_bins == 200
-        assert params.toa_edges.unit == TimeUnit.US
+        assert params.toa_edges.unit == TOAEdgesUnit.US
 
     def test_get_edges(self):
         """Test that get_edges returns correct scipp Variable."""
@@ -95,7 +96,8 @@ class TestMonitorDataParams:
         edges = params.toa_edges.get_edges()
 
         assert isinstance(edges, sc.Variable)
-        assert edges.unit == sc.Unit('ms')
+        # In units of the source period, resolved by the histogram provider.
+        assert edges.unit == sc.units.dimensionless
         assert len(edges) == 101  # num_bins + 1
 
     def test_get_active_edges_toa_mode(self):
@@ -249,9 +251,12 @@ class TestMonitorWorkflowProviders:
             coords={'time_of_arrival': edges},
         )
         # Select bins 1-3 (values 2.0, 3.0, 4.0)
-        low = HistogramRangeLow(sc.scalar(2, unit='ns'))
-        high = HistogramRangeHigh(sc.scalar(8, unit='ns'))
-        result = counts_in_range(AccumulatedMonitorHistogram[mode](hist), low, high)
+        histogram_range = HistogramRange(
+            (sc.scalar(2, unit='ns'), sc.scalar(8, unit='ns'))
+        )
+        result = counts_in_range(
+            AccumulatedMonitorHistogram[mode](hist), histogram_range
+        )
         assert result.value == 9.0  # 2 + 3 + 4
         assert sc.identical(
             result.coords[SPECTRAL_RANGE_LOW_COORD], sc.scalar(2.0, unit='ns')
@@ -289,8 +294,7 @@ class TestBuildMonitorWorkflow:
         # Set RawMonitor directly (bypasses NeXus loading providers)
         workflow[RawMonitor[SampleRun, NXmonitor]] = binned
         workflow[HistogramEdges] = edges
-        workflow[HistogramRangeLow] = edges['time_of_arrival', 0]
-        workflow[HistogramRangeHigh] = edges['time_of_arrival', -1]
+        workflow[HistogramRange] = None
 
         result = workflow.compute(MonitorHistogram)
         assert isinstance(result, sc.DataArray)
@@ -401,6 +405,31 @@ class TestMonitorWorkflowIntegration:
         assert results['counts_in_toa_range'].value == 5.0
         assert results['counts_total_cumulative'].value == 5.0
         assert results['counts_in_toa_range_cumulative'].value == 5.0
+
+    @staticmethod
+    def _at_source_rate(events: sc.DataArray, rate_hz: float) -> sc.DataArray:
+        reference = sc.datetime('2026-11-30T08:00:00', unit='ns')
+        pulses = SourcePulsePattern(
+            rate=sc.scalar(rate_hz, unit='Hz'),
+            reference=reference if rate_hz < 14 else None,
+        )
+        return events.assign_coords(source_pulse_coords(pulses))
+
+    def test_default_toa_edges_span_the_source_period_of_the_data(
+        self, sample_binned_events
+    ):
+        workflow = create_monitor_workflow('monitor_1', TOAEdges().get_edges())
+        workflow.build()
+        workflow.accumulate(
+            {'monitor_1': self._at_source_rate(sample_binned_events, rate_hz=1.0)},
+            start_time=Timestamp.from_ns(0),
+            end_time=Timestamp.from_ns(1000),
+        )
+
+        edges = workflow.finalize()['cumulative'].coords['time_of_arrival']
+
+        assert sc.identical(edges[0], sc.scalar(0.0, unit='ms'))
+        assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))
 
     def test_time_coords_on_delta_outputs(self, toa_edges, sample_binned_events):
         """Delta outputs get start_time and time coords bounding the window."""
@@ -598,7 +627,7 @@ class TestRegisterMonitorWorkflowSpecs:
 
         factory = test_instrument.workflow_factory
         spec = factory[handle.workflow_id]
-        assert spec.params is MonitorDataParams
+        assert issubclass(spec.params, MonitorDataParams)
 
     def test_can_attach_factory_to_handle(self, test_instrument):
         """Test that we can attach the factory to the registered spec."""
@@ -780,7 +809,9 @@ def _streamed_lut(filename) -> sc.DataArray:
 
     from ess.livedata.workflows.lut_blocks import pack_blocks
 
-    return pack_blocks([load_lookup_table_from_file(str(filename))])
+    return pack_blocks(
+        [load_lookup_table_from_file(str(filename), SourcePulsePattern().period)]
+    )
 
 
 # Sentinel so a test can request create_monitor_workflow's own reset_coord default

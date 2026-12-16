@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import scipp as sc
-from ess.reduce.nexus import group_event_data
-
-# Apply monkey-patch to make group_event_data idempotent for pre-grouped data.
-# See module docstring for rationale.
-import ess.livedata.preprocessors._patch_group_event_data  # noqa: F401
 
 from ..core.preprocessor import Accumulator
 from ..core.timestamp import Timestamp
+
+# Importing the patch also applies it to essreduce, making grouping idempotent for
+# pre-grouped data. See its module docstring for rationale.
+from ._patch_group_event_data import group_event_data
 from .to_nxevent_data import DetectorEvents, MonitorEvents, ToNXevent_data
 
 
@@ -20,10 +19,20 @@ class GroupByPixel[Events: (DetectorEvents, MonitorEvents)](
     """Accumulator that groups events by detector pixel.
 
     Wraps a ``ToNXevent_data`` accumulator and applies ``group_event_data``
-    in ``get()``, producing events binned by ``detector_number``.
+    in ``get()``, producing events binned by ``detector_number``. Scalar coords,
+    such as the source pulse pattern, are kept.
 
     This allows pixel grouping to happen once in the preprocessor rather than
     independently in every downstream workflow that consumes the same source.
+
+    The grouping order is shared by every workflow on the source, and those
+    that read geometry (geometric projections, wavelength views, reductions)
+    attach pixel positions by array position, in the geometry file's order.
+    ``detector_number`` must therefore be in that order; the idempotent
+    ``group_event_data`` patch raises otherwise. Views that want a different
+    order reorder after grouping (see ``reverse`` in
+    ``Instrument.add_logical_view``). Grouping by a permuted order would also
+    cost more: about 2x for 0.5M pixels and 10x for 12M pixels.
 
     Parameters
     ----------

@@ -4,8 +4,10 @@
 
 import numpy as np
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
 from ess.livedata.config.models import PolygonROI, RectangleROI
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.workflows.detector_view.data_source import DetectorNumberSource
 from ess.livedata.workflows.detector_view.factory import DetectorViewFactory
 from ess.livedata.workflows.detector_view.types import (
@@ -22,7 +24,8 @@ def make_fake_nexus_detector_data(
 
     Events are binned by detector_number with event_time_offset and event_id
     coordinates. The event_id allows GenericNeXusWorkflow's assemble_detector_data
-    to regroup events by detector pixel.
+    to regroup events by detector pixel. The data carry the coords of a 14 Hz
+    source pulse pattern, as stamped by ``ToNXevent_data``.
     """
     rng = np.random.default_rng(42)
 
@@ -62,7 +65,8 @@ def make_fake_nexus_detector_data(
         coords={
             'detector_number': sc.arange(
                 'detector_number', 1, total_pixels + 1, unit=None
-            )
+            ),
+            **source_pulse_coords(SourcePulsePattern()),
         },
     )
 

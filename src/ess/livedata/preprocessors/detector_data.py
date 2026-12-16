@@ -8,6 +8,7 @@ import re
 import scipp as sc
 
 from ..config.instrument import Instrument
+from ..config.source_pulses import SourcePulseTracker
 from ..core.message import StreamId, StreamKind
 from ..core.preprocessor import Accumulator, JobBasedPreprocessorFactoryBase
 from .accumulators import Cumulative, LatestValueAccumulator
@@ -22,7 +23,11 @@ _GEOMETRY_RELEASE_URL = (
 
 
 def make_detector_event_preprocessor(
-    instrument: Instrument, name: str, *, group_by_pixel: bool
+    instrument: Instrument,
+    name: str,
+    *,
+    source_pulses: SourcePulseTracker | None = None,
+    group_by_pixel: bool,
 ) -> Accumulator:
     """Build the preprocessor chain for one detector event stream.
 
@@ -33,11 +38,12 @@ def make_detector_event_preprocessor(
     remapped onto the coarse grid first, so grouping sees only that grid and
     the full-resolution one is never materialized.
     """
-    inner: Accumulator
-    if group_by_pixel:
-        inner = GroupByPixel(ToNXevent_data(), instrument.get_detector_number(name))
-    else:
-        inner = ToNXevent_data()
+    events = ToNXevent_data(source_pulses)
+    inner: Accumulator = (
+        GroupByPixel(events, instrument.get_detector_number(name))
+        if group_by_pixel
+        else events
+    )
     downsampling = instrument.get_downsampling(name)
     if downsampling is None:
         return inner
@@ -56,10 +62,22 @@ class DetectorPreprocessorFactory(JobBasedPreprocessorFactoryBase):
     ----------
     instrument:
         The instrument configuration.
+    source_pulses:
+        The service's source pulse pattern, which event data are rebinned to.
+        Without it the source has a pulse on every 14 Hz tick.
+    group_by_pixel:
+        Whether to group detector events by pixel in the preprocessor.
     """
 
-    def __init__(self, *, instrument: Instrument, group_by_pixel: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        instrument: Instrument,
+        source_pulses: SourcePulseTracker | None = None,
+        group_by_pixel: bool = True,
+    ) -> None:
         super().__init__(instrument=instrument)
+        self._source_pulses = source_pulses
         self._group_by_pixel = group_by_pixel
 
     def make_preprocessor(self, key: StreamId) -> Accumulator | None:
@@ -69,7 +87,10 @@ class DetectorPreprocessorFactory(JobBasedPreprocessorFactoryBase):
                 if key.name not in self._instrument.detector_names:
                     return None
                 return make_detector_event_preprocessor(
-                    self._instrument, key.name, group_by_pixel=self._group_by_pixel
+                    self._instrument,
+                    key.name,
+                    source_pulses=self._source_pulses,
+                    group_by_pixel=self._group_by_pixel,
                 )
             case StreamKind.AREA_DETECTOR:
                 return Cumulative(clear_on_get=True)
@@ -92,6 +113,7 @@ _registry = {
     'geometry-dream-2025-01-01.nxs': 'md5:91aceb884943c76c0c21400ee74ad9b6',
     'geometry-dream-no-shape-2025-05-01.nxs': 'md5:4471e2490a3dd7f6e3ed4aa0a1e0b47d',
     'geometry-dream-no-shape-2026-06-09.nxs': 'md5:e6ce692b10488789d47a74c805309274',
+    'geometry-dream-no-shape-2026-11-25.nxs': 'md5:c9cc45b41beefe1530055da4ade9d23b',
     'geometry-loki-2025-01-01.nxs': 'md5:8d0e103276934a20ba26bb525e53924a',
     'geometry-loki-2025-03-26.nxs': 'md5:279dc8cf7dae1fac030d724bc45a2572',
     'geometry-loki-2026-02-11.nxs': 'md5:0b40ba0ec640f1c497ec02b233f42ec6',
@@ -104,13 +126,19 @@ _registry = {
     'geometry-bifrost-2025-01-01.nxs': 'md5:ae3caa99dd56de9495b9321eea4e4fef',
     'geometry-bifrost-2026-06-08.nxs': 'md5:31d0aa10243e29a14aac0655454ff205',
     'geometry-bifrost-2026-11-03.nxs': 'md5:eede4aedfc675f3e2f10205280859fae',
+    'geometry-bifrost-2026-11-18.nxs': 'md5:38faf57a6834fa59654360f8aaa637fa',
     'geometry-odin-2025-09-25.nxs': 'md5:5615a6203813b4ab84a191f7478ceb3c',
     'geometry-odin-2026-09-04.nxs': 'md5:741f310859d93dc38e1839517aebf639',
+    'geometry-odin-2026-11-18.nxs': 'md5:d224ee9459aa5fa1a0d85ee75beffc58',
     'geometry-tbl-2025-12-03.nxs': 'md5:040a70659155eb386245755455ee3e62',
     'geometry-tbl-2026-07-01.nxs': 'md5:81535e5468a6907e47b97c4cb8e1fd3c',
+    'geometry-tbl-2026-11-18.nxs': 'md5:255211f4bb64df4c0ba8ee2d00e3c8e0',
+    'geometry-tbl-2026-12-02.nxs': 'md5:dd0c17db3ea792ed1b91e9c729827fb2',
     'geometry-estia-2025-12-16.nxs': 'md5:07d33010189a50ee46ee5f649f848ca5',
     'geometry-estia-2026-10-06.nxs': 'md5:8d4278b588fbc40bfa6425231a36af02',
+    'geometry-estia-2026-11-18.nxs': 'md5:561c0ca070b6ed097bdbe7bf1878399d',
     'geometry-magic-2026-08-03.nxs': 'md5:d74c943d7b80c81916df2d23eb4d8045',
+    'geometry-magic-no-shape-2026-11-25.nxs': 'md5:171d09237455791cd177ca99c99506ff',
 }
 
 

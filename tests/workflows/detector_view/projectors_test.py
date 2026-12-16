@@ -105,6 +105,17 @@ class TestGeometricProjector:
         event_data = result.bins.constituents['data']
         assert 'event_time_offset' in event_data.coords
 
+    def test_project_events_keeps_scalar_coords(self):
+        """Coords stamped by the preprocessors reach the projected events."""
+        data = make_fake_nexus_detector_data(y_size=4, x_size=4, n_events_per_pixel=10)
+        data.coords['source_period'] = sc.scalar(1.0, unit='s')
+        coords, edges = self.make_screen_coords_and_edges(16, (4, 4))
+
+        result = GeometricProjector(coords, edges).project_events(data)
+
+        assert sc.identical(result.coords['source_period'], sc.scalar(1.0, unit='s'))
+        assert 'detector_number' not in result.coords
+
 
 def _make_events(counts: list[int]) -> sc.DataArray:
     """Events binned by detector pixel, with the given number of events per pixel."""

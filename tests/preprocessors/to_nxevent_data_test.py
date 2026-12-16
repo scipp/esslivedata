@@ -2,9 +2,11 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 from scipp.testing import assert_identical
 from streaming_data_types import eventdata_ev44
 
+from ess.livedata.config.source_pulses import source_pulse_coords
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.preprocessors.to_nxevent_data import (
     DetectorEvents,
@@ -66,7 +68,8 @@ def test_MonitorEvents_ToNXevent_data() -> None:
             ),
             coords={
                 'event_time_zero': sc.epoch(unit='ns')
-                + sc.array(dims=['event_time_zero'], values=[0, 1000], unit='ns')
+                + sc.array(dims=['event_time_zero'], values=[0, 1000], unit='ns'),
+                **source_pulse_coords(SourcePulsePattern()),
             },
         ),
     )
@@ -109,7 +112,8 @@ def test_DetectorEvents_ToNXevent_data() -> None:
             ),
             coords={
                 'event_time_zero': sc.epoch(unit='ns')
-                + sc.array(dims=['event_time_zero'], values=[0, 1000], unit='ns')
+                + sc.array(dims=['event_time_zero'], values=[0, 1000], unit='ns'),
+                **source_pulse_coords(SourcePulsePattern()),
             },
         ),
     )

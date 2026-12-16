@@ -49,5 +49,5 @@ class MonitorCountsInRange(
 
 # Configuration types (mode-agnostic names)
 HistogramEdges = NewType('HistogramEdges', sc.Variable)
-HistogramRangeLow = NewType('HistogramRangeLow', sc.Variable)
-HistogramRangeHigh = NewType('HistogramRangeHigh', sc.Variable)
+HistogramRange = NewType('HistogramRange', tuple[sc.Variable, sc.Variable] | None)
+"""``(low, high)`` of the counts in range, ``None`` for the whole histogram."""

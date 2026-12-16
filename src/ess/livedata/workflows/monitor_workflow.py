@@ -21,6 +21,7 @@ from ess.reduce.unwrap import GenericUnwrapWorkflow
 from ess.reduce.unwrap.types import LookupTableRelativeErrorThreshold, WavelengthMonitor
 from scippnexus import NXmonitor
 
+from ..config.source_pulses import resolve_toa_edges
 from ..config.workflow_spec import Temporality
 from ..preprocessors.accumulation_mode import AccumulationMode, Cumulative, Current
 from .geometry_signal import geometry_signal
@@ -29,8 +30,7 @@ from .monitor_workflow_specs import MonitorHistogramOutputs
 from .monitor_workflow_types import (
     AccumulatedMonitorHistogram,
     HistogramEdges,
-    HistogramRangeHigh,
-    HistogramRangeLow,
+    HistogramRange,
     MonitorCountsInRange,
     MonitorCountsTotal,
     MonitorHistogram,
@@ -78,7 +78,9 @@ def _histogram_monitor(
     data:
         Monitor data (binned events or histogram).
     edges:
-        Bin edges for histogramming.
+        Bin edges for histogramming. Dimensionless time-of-arrival edges are in
+        units of the source period of the data, see
+        :func:`~ess.livedata.config.source_pulses.resolve_toa_edges`.
     event_coord:
         Name of the event coordinate to histogram by (e.g., 'event_time_offset', 'tof').
     geometry:
@@ -87,6 +89,7 @@ def _histogram_monitor(
         Survives the collapse over the pixel dimension, unlike a per-pixel
         ``position`` coord.
     """
+    edges = resolve_toa_edges(edges, data)
     target_dim = edges.dim
 
     if data.is_binned:
@@ -159,15 +162,14 @@ def counts_total(
 
 def counts_in_range(
     hist: AccumulatedMonitorHistogram[AccumulationMode],
-    low: HistogramRangeLow,
-    high: HistogramRangeHigh,
+    histogram_range: HistogramRange,
 ) -> MonitorCountsInRange[AccumulationMode]:
     """Counts within range filter, for the given accumulation mode.
 
     Carries the summed spectral interval as coords, see
     :func:`~ess.livedata.workflows.spectral_range.select_spectral_range`.
     """
-    in_range = select_spectral_range(hist, (low, high))
+    in_range = select_spectral_range(hist, histogram_range)
     return MonitorCountsInRange[AccumulationMode](in_range.sum())
 
 
@@ -278,13 +280,7 @@ def create_monitor_workflow(
 
     workflow = build_monitor_workflow(coordinate_mode=coordinate_mode)
     workflow[HistogramEdges] = edges
-
-    if range_filter is not None:
-        workflow[HistogramRangeLow] = range_filter[0].to(unit=edges.unit)
-        workflow[HistogramRangeHigh] = range_filter[1].to(unit=edges.unit)
-    else:
-        workflow[HistogramRangeLow] = edges[edges.dim, 0]
-        workflow[HistogramRangeHigh] = edges[edges.dim, -1]
+    workflow[HistogramRange] = range_filter
 
     # Configure geometry source
     if geometry_filename is not None:

@@ -56,6 +56,10 @@ def gather_source_names(
         # Motor readbacks likewise: whether a job reads a chain is known only
         # from its graph.
         names.update(instrument.transform_streams.values())
+        # The source pulse pattern is derived from this stream by every service
+        # that receives event data (see SourcePulseObserver).
+        if (source_pulse_stream := instrument.source_pulse_stream) is not None:
+            names.add(source_pulse_stream)
     devices = instrument.devices
     for name in list(names):
         device = devices.get(name)

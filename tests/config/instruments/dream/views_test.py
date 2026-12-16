@@ -2,10 +2,16 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 """Tests for DREAM logical detector view transforms."""
 
-import h5py
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import (
+    EmptyDetector,
+    Filename,
+    NeXusDetectorName,
+    SampleRun,
+)
+from ess.reduce.nexus.workflow import GenericNeXusWorkflow
 
 from ess.livedata.config.instruments.dream.views import (
     get_mantle_front_layer,
@@ -14,6 +20,7 @@ from ess.livedata.config.instruments.dream.views import (
     logical_detector_number,
 )
 from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
+from tests.helpers.logical_view import project_pixels
 
 BANKS = [
     'mantle_detector',
@@ -28,26 +35,26 @@ CUBOID_BANKS = ['high_resolution_detector', 'sans_detector']
 
 @pytest.fixture(scope='module')
 def geometry() -> dict[str, sc.DataArray]:
-    """Pixel positions per bank in mm, sorted by ``detector_number``.
+    """Lab-frame pixel positions per bank in mm, sorted by ``detector_number``.
 
-    The positions are lab-frame (``depends_on`` is ``.``) with the beam along +z.
+    The beam is along +z and the sample at the origin.
     """
+    workflow = GenericNeXusWorkflow(run_types=[SampleRun], monitor_types=[])
+    workflow[Filename[SampleRun]] = get_nexus_geometry_filename('dream')
     banks = {}
-    with h5py.File(get_nexus_geometry_filename('dream')) as f:
-        for bank in BANKS:
-            group = f['entry/instrument'][bank]
-            assert group['x_pixel_offset'].attrs['units'] == 'mm'
-            position = np.stack(
-                [group[f'{c}_pixel_offset'][()] for c in 'xyz'], axis=-1
-            )
-            banks[bank] = sc.DataArray(
-                sc.vectors(dims=['pixel'], values=position, unit='mm'),
-                coords={
-                    'detector_number': sc.array(
-                        dims=['pixel'], values=group['detector_number'][()]
-                    )
-                },
-            )
+    for bank in BANKS:
+        workflow[NeXusDetectorName] = bank
+        detector = workflow.compute(EmptyDetector[SampleRun])
+        banks[bank] = sc.DataArray(
+            detector.coords['position']
+            .to(unit='mm')
+            .rename_dims(detector_number='pixel'),
+            coords={
+                'detector_number': detector.coords['detector_number'].rename_dims(
+                    detector_number='pixel'
+                )
+            },
+        )
     return banks
 
 
@@ -191,14 +198,44 @@ def test_transforms_gather_pixels_into_logical_order(bank: str) -> None:
     np.testing.assert_array_equal(strip_view.values, expected_strip)
 
 
-def test_mantle_views_put_the_azimuth_on_y_and_strips_on_x() -> None:
-    bank = 'mantle_detector'
-    wire_view = get_wire_view(_raw(bank), bank).sum('strip')
-    strip_view = get_strip_view(_raw(bank), bank).sum(['counter', 'wire'])
-    front_layer = get_mantle_front_layer(_raw(bank), bank)
-    assert wire_view.dims == ('module/cassette/counter', 'wire')
-    assert strip_view.dims == ('module/cassette', 'strip')
-    assert front_layer.dims == ('module/cassette/counter', 'strip')
+@pytest.fixture(scope='module')
+def mantle_pixels(geometry: dict[str, sc.DataArray]) -> sc.DataArray:
+    """Mantle pixels with lab-frame ``x``, ``y``, ``z`` and cylinder radius ``r``."""
+    bank = geometry['mantle_detector'].rename_dims(pixel='detector_number')
+    position = bank.data
+    coords = {'x': position.fields.x, 'y': position.fields.y, 'z': position.fields.z}
+    coords['r'] = sc.sqrt(coords['x'] ** 2 + coords['y'] ** 2)
+    return sc.DataArray(
+        sc.ones(sizes=bank.sizes),
+        coords={'detector_number': bank.coords['detector_number'], **coords},
+    )
+
+
+def _increases_along(coord: sc.Variable, dim: str) -> bool:
+    """Whether ``coord`` increases along ``dim`` at every position of the other dims."""
+    return bool(np.all(np.diff(coord.values, axis=coord.dims.index(dim)) > 0))
+
+
+# Screen convention: dims[0] is vertical with index 0 at the bottom, dims[-1]
+# horizontal with index 0 at the left. Viewed from the sample, the mantle is a
+# cylinder wall around the beam: up is lab +y, and the strips run along the beam,
+# downstream (+z) to the right. In the wire view, wires run into the depth of the
+# detector, away from the beam axis, to the right.
+@pytest.mark.parametrize(
+    ('view', 'dims', 'right'),
+    [
+        ('mantle_front_layer', ('module/cassette/counter', 'strip'), 'z'),
+        ('wire_view', ('module/cassette/counter', 'wire'), 'r'),
+        ('strip_view', ('module/cassette', 'strip'), 'z'),
+    ],
+)
+def test_mantle_views_have_lab_up_on_top_and_downstream_or_depth_to_the_right(
+    mantle_pixels: sc.DataArray, view: str, dims: tuple[str, str], right: str
+) -> None:
+    projected = project_pixels('dream', view, 'mantle_detector', mantle_pixels)
+    assert projected.dims == dims
+    assert _increases_along(projected.coords['y'], dims[0])
+    assert _increases_along(projected.coords[right], dims[1])
 
 
 @pytest.mark.parametrize(

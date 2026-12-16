@@ -133,22 +133,7 @@ class TOAHistogramFields(pydantic.BaseModel):
         description="Time of arrival range filter.",
         default=parameter_models.TOARange(),
     )
-    toa_edges: parameter_models.TOAEdges = pydantic.Field(
-        title="Time of Arrival Edges",
-        description=(
-            "Time of arrival (TOA) is the time elapsed since the most recent "
-            "source pulse. These edges define the histogram bins. "
-            "The default range spans one pulse period of the 14 Hz ESS source "
-            f"(0 to {parameter_models.ESS_PULSE_PERIOD_MS} ms); events outside "
-            "the range are excluded from the histogram."
-        ),
-        default=parameter_models.TOAEdges(
-            start=0.0,
-            stop=parameter_models.ESS_PULSE_PERIOD_MS,
-            num_bins=100,
-            unit=parameter_models.TimeUnit.MS,
-        ),
-    )
+    toa_edges: parameter_models.TOAEdges = parameter_models.toa_edges_field()
 
 
 class DetectorViewParams(TOAHistogramFields, DetectorViewParamsBase):
@@ -404,15 +389,30 @@ class DetectorViewOutputsBase(WorkflowOutputsBase):
 
 def _make_area_image_template() -> sc.DataArray:
     """Create an empty template for an area-detector image."""
-    return sc.DataArray(sc.zeros(dims=['dim_0', 'dim_1'], shape=[0, 0], unit='counts'))
+    return sc.DataArray(
+        sc.zeros(dims=['y', 'x'], shape=[0, 0], unit='counts', dtype='float32')
+    )
 
 
-class AreaDetectorViewOutputs(DetectorViewOutputsBase):
+class AreaDetectorViewOutputs(WorkflowOutputsBase):
     """Outputs for area-detector (camera) views.
 
     Camera images have no spectral axis, so unlike the images of other detector
-    views they carry no spectral range coords.
+    views they carry no spectral range coords. Pixel values are intensities rather
+    than neutron events, so there are no total counts either.
     """
+
+    output_views: ClassVar[tuple[OutputView, ...]] = (
+        OutputView(
+            name='image',
+            title='Image',
+            fields=('cumulative', 'current'),
+            description=(
+                'Camera image. With "since run start" shows the accumulated image; '
+                'with "latest update" or a window, shows recent frames.'
+            ),
+        ),
+    )
 
     cumulative: CumulativeOutput = pydantic.Field(
         title='Image',

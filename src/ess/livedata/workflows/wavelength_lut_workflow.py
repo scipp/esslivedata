@@ -6,8 +6,9 @@ Builds a Sciline pipeline from :func:`ess.reduce.unwrap.GenericUnwrapWorkflow`
 in *analytical* mode (chopper-cascade polygon geometry, no neutron simulation)
 and wraps it as a livedata ``Workflow`` via :class:`StreamProcessorWorkflow`.
 The synthetic ``chopper_cascade`` trigger is a sciline dynamic key consumed by a
-provider that produces ``DiskChoppers``; its value is ignored — only its arrival
-drives a recompute (the trigger is the job's ``allow_bypass`` primary).
+provider that produces ``DiskChoppers``; its arrival drives a recompute (the
+trigger is the job's ``allow_bypass`` primary). Its value is the source period,
+see :func:`pulse_period_of_trigger`.
 
 The pipeline loads static ``NXdisk_chopper`` geometry from the NeXus artifact
 itself — via ``Filename`` and the ``GenericNeXusWorkflow`` chopper providers,
@@ -21,7 +22,7 @@ provider. The provider is synthesised at factory time (chopper count is known
 then) with one parameter per setpoint, see :func:`_synthesise_provider`.
 
 An instrument with no choppers simply supplies a geometry artifact whose
-``NXsource`` is present but that has no ``NXdisk_chopper`` groups: the empty
+``NXmoderator`` is present but that has no ``NXdisk_chopper`` groups: the empty
 ``RawChoppers`` yields empty ``DiskChoppers``.
 """
 
@@ -40,6 +41,7 @@ from ess.reduce.nexus.types import (
     AnyRun,
     DiskChoppers,
     Filename,
+    NeutronSourcePosition,
     Position,
     RawChoppers,
 )
@@ -52,9 +54,11 @@ from ess.reduce.unwrap.lut import (
     FrameCompatibleDiskChoppers,
     PulsePeriod,
     PulseStride,
+    SourceBounds,
     TimeResolution,
     _estimate_wavelength_by_polygon_centers,
     close_non_synced_disk_choppers,
+    default_parameters,
     make_wavelength_lut_from_polygons,
 )
 
@@ -80,7 +84,8 @@ logger = structlog.get_logger(__name__)
 
 #: The chopper-cascade trigger payload as it reaches the workflow: the
 #: cumulative ``ToNXlog`` timeseries for the synthetic ``chopper_cascade``
-#: stream. The value is ignored; only its presence drives recomputation.
+#: stream. Its presence drives recomputation; the newest value is the source
+#: period in s.
 ChopperCascadeTrigger = NewType('ChopperCascadeTrigger', sc.DataArray)
 
 #: Per-component wavelength bands evaluated at exact chopper distances, indexed
@@ -100,6 +105,10 @@ MonitorLut = NewType('MonitorLut', sc.DataArray)
 #: plain module-level functions that read as what they compute.
 DetectorLtotalRanges = NewType('DetectorLtotalRanges', tuple)
 MonitorLtotalRanges = NewType('MonitorLtotalRanges', tuple)
+
+#: Beam-aligned displacement added to the artifact's ``NXmoderator`` position
+#: to give the chopper cascade's reference (see :class:`SourceOffset`).
+NeutronSourceOffset = NewType('NeutronSourceOffset', sc.Variable)
 
 #: Sciline key for the user-facing parameter bundle, used by the chopper-cascade
 #: bands provider for settings the upstream pipeline knows nothing about.
@@ -138,10 +147,22 @@ def _latest(container: sc.DataArray) -> sc.Variable:
     return container['time', -1].data
 
 
+def pulse_period_of_trigger(trigger: ChopperCascadeTrigger) -> PulsePeriod[AnyRun]:
+    """The source period sent with the newest trigger.
+
+    The timeseries service's ``ChopperSynthesizer`` sends the period of the
+    source pulse pattern that the service derives from the timing stream, and a
+    new trigger when the pattern changes. Consumers receive event data rebinned
+    to the same pattern by ``ToNXevent_data``. Replaces essreduce's provider,
+    which takes the period from the pattern in the timing log of the file.
+    """
+    return PulsePeriod[AnyRun](_latest(trigger))
+
+
 def close_non_synced_disk_choppers_and_log(
     choppers: DiskChoppers[AnyRun],
     active: ActiveDiskChoppers[AnyRun],
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
 ) -> FrameCompatibleDiskChoppers[AnyRun]:
     """essreduce's :func:`~ess.reduce.unwrap.lut.close_non_synced_disk_choppers`,
@@ -242,7 +263,7 @@ def build_disk_choppers_provider(
     setpoint context keys. At evaluation it overrides the static geometry's
     NXlog placeholders with the latest setpoint samples, then delegates the
     ``RawChoppers`` → ``DiskChoppers`` conversion (``DiskChopper.from_nexus`` per
-    chopper, including the default zero ``beam_position`` for ESS files) to
+    chopper, with ``beam_position`` defaulting to zero where the file has none) to
     essreduce's :func:`~ess.reduce.nexus.workflow.to_disk_choppers`. Producing
     ``DiskChoppers`` directly replaces the workflow's own call to that provider.
 
@@ -271,11 +292,6 @@ def build_disk_choppers_provider(
             merged = sc.DataGroup(dict(raw_choppers[name]))
             merged['rotation_speed_setpoint'] = latest[name, 'speed']
             merged['delay'] = latest[name, 'delay']
-            # ``DiskChopper.from_nexus`` prefers a ``phase`` field over the delay
-            # it would otherwise derive the phase from, so a file-loaded one
-            # would override the streamed setpoint. ESTIA's writer stores the
-            # in-phase status flag (``InPhs_R``) under that name.
-            merged.pop('phase', None)
             patched[name] = merged
         return to_disk_choppers(RawChoppers[AnyRun](sc.DataGroup(patched)))
 
@@ -291,7 +307,7 @@ def build_disk_choppers_provider(
 
 
 def make_wavelength_bands_from_frames(
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
     params: ParamsKey,
@@ -388,7 +404,7 @@ def make_detector_lut(
     ranges: DetectorLtotalRanges,
     distance_resolution: DistanceResolution,
     time_resolution: TimeResolution,
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
 ) -> DetectorLut:
@@ -409,7 +425,7 @@ def make_monitor_lut(
     ranges: MonitorLtotalRanges,
     distance_resolution: DistanceResolution,
     time_resolution: TimeResolution,
-    pulse_period: PulsePeriod,
+    pulse_period: PulsePeriod[AnyRun],
     pulse_stride: PulseStride[AnyRun],
     frames: ChopperFrameSequence[AnyRun],
 ) -> MonitorLut:
@@ -439,13 +455,17 @@ def _build_pipeline(params: WavelengthLutParams) -> sciline.Pipeline:
     wf = GenericUnwrapWorkflow(
         run_types=[AnyRun], monitor_types=[], wavelength_from='analytical'
     )
-    wf[PulsePeriod] = params.pulse.get_period()
+    wf.insert(pulse_period_of_trigger)
     if not params.pulse.auto_stride:
         # Otherwise the workflow's guess_pulse_stride_from_choppers provider
         # derives the stride from the chopper rotation frequencies.
         wf[PulseStride[AnyRun]] = int(params.pulse.stride)
     wf[DistanceResolution] = params.distance_resolution.get()
     wf[TimeResolution] = params.time_resolution.get()
+    wf[SourceBounds] = SourceBounds(
+        time=default_parameters()[SourceBounds].time,
+        wavelength=params.source_wavelength_range.get(),
+    )
     wf[ParamsKey] = params
     # Per-component diagnostic evaluated at exact chopper distances, sidestepping
     # the table's distance resolution. Reuses the analytical ChopperFrameSequence.
@@ -471,48 +491,6 @@ def _make_workflow(
     )
 
 
-def _component_position(filename: str, nx_class: type) -> sc.Variable | None:
-    """Position of the file's neutron component of ``nx_class``, or ``None``.
-
-    Returns ``None`` when the file has no such component. A file may hold more
-    than one group of a class: ESS files describe the accelerator in a second
-    ``NXsource`` (``probe='proton'``), and ODIN adds a lab ``xray_source``.
-    ``probe`` tells them apart where it is written, which is not everywhere, so
-    a group is a candidate unless it says it is something other than a neutron
-    source, and where several candidates remain only an explicit
-    ``probe='neutron'`` picks one out. Being the file's only group is not
-    enough on its own: some instruments put the accelerator ``NXsource`` under
-    ``entry/instrument`` and the beamline source elsewhere, and taking it would
-    measure the cascade from the origin.
-    """
-    with snx.File(filename, definitions=snx.base_definitions()) as f:
-        groups = f['entry/instrument'][nx_class]
-        if not groups:
-            return None
-        loaded = {name: group[...] for name, group in groups.items()}
-        candidates = {
-            name: dg
-            for name, dg in loaded.items()
-            if dg.get('probe', 'neutron') == 'neutron'
-        }
-        if len(candidates) > 1:
-            candidates = {
-                name: dg
-                for name, dg in candidates.items()
-                if dg.get('probe') == 'neutron'
-            }
-        if len(candidates) != 1:
-            raise ValueError(
-                f'Cannot identify the beamline {nx_class.__name__} in {filename}: '
-                f'of {len(loaded)} groups ({", ".join(sorted(loaded))}), '
-                f'{len(candidates)} could be it. Exactly one is needed; '
-                "probe='neutron' identifies the beamline source."
-            )
-        (data_group,) = candidates.values()
-        positions = snx.compute_positions(data_group, store_position='position')
-    return positions['position']
-
-
 def create_wavelength_lut_workflow(
     *,
     params: WavelengthLutParams,
@@ -525,10 +503,12 @@ def create_wavelength_lut_workflow(
 
     ``setpoint_keys`` maps each chopper name to the context keys its setpoints
     arrive on; the same keys must back the spec-scope ``ContextBinding``\\ s the
-    instrument declares. ``nexus_filename`` is the geometry artifact carrying
-    the static ``NXdisk_chopper`` groups (slit edges, radius, axle position)
-    and the source position; the pipeline loads both from it. A configured
-    chopper missing from the artifact surfaces as a ``KeyError`` at recompute.
+    instrument declares.
+    ``nexus_filename`` is the geometry artifact carrying the static
+    ``NXdisk_chopper`` groups (slit edges, radius, axle position) and the
+    ``NXmoderator`` (the neutron source); the pipeline loads both from it. A
+    configured chopper missing from the artifact surfaces as a ``KeyError`` at
+    recompute.
 
     ``detector_ranges`` and ``monitor_ranges`` are the flight-path ranges of the
     placeable components in each group; the group's table covers them as blocks.
@@ -537,7 +517,8 @@ def create_wavelength_lut_workflow(
     """
     pipeline = _build_pipeline(params)
     pipeline[Filename[AnyRun]] = nexus_filename
-    _set_source_position(pipeline, nexus_filename, params.source.get())
+    pipeline[NeutronSourceOffset] = params.source.get()
+    pipeline.insert(_offset_neutron_source)
     pipeline.insert(build_disk_choppers_provider(setpoint_keys))
     lut_keys: dict[str, Any] = {}
     if detector_ranges:
@@ -551,28 +532,14 @@ def create_wavelength_lut_workflow(
     return _make_workflow(pipeline, lut_keys)
 
 
-def _set_source_position(
-    pipeline: sciline.Pipeline, nexus_filename: str, offset: sc.Variable
-) -> None:
-    """Set the chopper-cascade source reference, shifted by ``offset``.
+def _offset_neutron_source(
+    moderator: Position[snx.NXmoderator, AnyRun], offset: NeutronSourceOffset
+) -> NeutronSourcePosition[AnyRun]:
+    """The artifact's ``NXmoderator`` position shifted by the user's offset.
 
-    essreduce would take the reference from the file's unique ``NXsource``.
-    BIFROST instead labels the moderator ``NXmoderator`` and reserves
-    ``NXsource`` for accelerator metadata sitting at the origin, so essreduce
-    would measure flight distance from the accelerator and reject the upstream
-    choppers as lying behind the source. The reference is therefore the
-    ``NXmoderator`` position when present, else the ``NXsource`` (e.g. LOKI).
-
-    ``offset`` is a beam-aligned displacement added to that reference; it is
-    zero by default, in which case this reproduces the position essreduce would
-    have loaded.
+    Replaces essreduce's provider, which takes the moderator position as is.
     """
-    reference = _component_position(nexus_filename, snx.NXmoderator)
-    if reference is None:
-        reference = _component_position(nexus_filename, snx.NXsource)
-    pipeline[Position[snx.NXsource, AnyRun]] = reference + offset.to(
-        unit=reference.unit
-    )
+    return NeutronSourcePosition[AnyRun](moderator + offset.to(unit=moderator.unit))
 
 
 def attach_wavelength_lut_factory(

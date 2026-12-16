@@ -26,6 +26,10 @@ from ess.livedata.kafka.sink import (
     SerializedMessage,
 )
 from ess.livedata.logging_config import configure_logging
+from ess.livedata.services.fake_source_pulses import (
+    FakeSourcePulses,
+    fake_source_pulses,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -64,6 +68,12 @@ class FakeDetectorSource(MessageSource[sc.Dataset]):
         self._rng = np.random.default_rng()
         self._tof = sc.linspace('tof', 0, 71_000_000, num=50, unit='ns')
         self._interval_ns = interval_ns
+        source_pulses = fake_source_pulses()
+        self._pulses = (
+            None
+            if source_pulses.ticks_per_pulse == 1
+            else FakeSourcePulses(source_pulses, self._rng)
+        )
         self._bank_scales: dict[str, float] = {}
 
         # Load nexus data if file is provided
@@ -90,9 +100,10 @@ class FakeDetectorSource(MessageSource[sc.Dataset]):
                 name: size / largest_size for name, size in bank_sizes.items()
             }
 
-        self._last_message_time = {
-            detector: time.time_ns() for detector in detector_names
-        }
+        start = time.time_ns()
+        if self._pulses is not None:
+            start = self._pulses.next_tick_ns(start)
+        self._last_message_time = dict.fromkeys(detector_names, start)
         self._offset = dict.fromkeys(detector_names, 0)
 
     def _make_normal(self, mean: float, std: float, size: int) -> np.ndarray:
@@ -137,12 +148,17 @@ class FakeDetectorSource(MessageSource[sc.Dataset]):
             self._offset[name] += size
             if self._offset[name] >= self._nexus_data[name]['event_id'].size:
                 self._offset[name] = 0
-        else:
+        elif self._pulses is None:
             # Generate random events
             time_of_flight = self._make_normal(
                 mean=30_000_000, std=10_000_000, size=size
             )
             pixel_id = self._make_ids(name=name, size=size)
+        else:
+            time_of_flight = self._pulses.event_time_offsets(
+                etz_ns=timestamp.to_ns(), size=size, mean_ns=40e6
+            )
+            pixel_id = self._make_ids(name=name, size=len(time_of_flight))
 
         ds = sc.Dataset(
             {

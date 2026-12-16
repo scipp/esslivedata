@@ -15,8 +15,8 @@ def setup_factories(instrument: Instrument) -> None:
     """Configure the BEER detector pixel numbering.
 
     Detector numbers are supplied explicitly rather than loaded from a geometry
-    artifact: the banks in the NeXus baseline carry ``depends_on = '.'``, so the
-    file holds no placement for them and the logical views do not need one.
+    artifact: the logical views need only the pixel numbering, not the pixel
+    positions, and no BEER geometry artifact is registered.
 
     The bank and panel views are wired via ``add_logical_view`` in ``specs.py``,
     and the beam monitors use the generic monitor workflow, so neither needs a

@@ -1,19 +1,25 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 import logging
+import time
 from typing import NoReturn
 
 import numpy as np
 import scipp as sc
 
 from ess.livedata import Message, MessageSource, Service, StreamId, StreamKind
-from ess.livedata.config import config_names
+from ess.livedata.config import config_names, instrument_registry
 from ess.livedata.config.config_loader import load_config
+from ess.livedata.config.instruments import get_config
 from ess.livedata.core import IdentityProcessor
 from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.kafka.sink import KafkaSink
 from ess.livedata.kafka.sink_serializers import F144Serializer
 from ess.livedata.logging_config import configure_logging
+from ess.livedata.services.fake_source_pulses import (
+    FakeTimingStream,
+    fake_source_pulses,
+)
 
 
 def _make_ramp(size: int) -> sc.DataArray:
@@ -41,9 +47,17 @@ def _make_ramp(size: int) -> sc.DataArray:
 
 
 class FakeLogdataSource(MessageSource[sc.DataArray]):
-    """Fake message source that generates continuous monitor events in a loop."""
+    """Fake message source that generates log data.
+
+    Sends a ramp of the BIFROST detector tank angle, and the timing stream
+    counting the beam pulses if the instrument has it (see
+    :mod:`~ess.livedata.services.fake_source_pulses`).
+    """
 
     def __init__(self, *, instrument: str):
+        get_config(instrument)
+        self._timing_stream = instrument_registry[instrument].source_pulse_stream
+        self._timing = FakeTimingStream(fake_source_pulses(), start_ns=time.time_ns())
         # Create the base ramp patterns
         self._ramp_patterns = {'detector_tank_angle': _make_ramp(size=100)}
         # Track the current time and cycle count for each log data
@@ -59,7 +73,7 @@ class FakeLogdataSource(MessageSource[sc.DataArray]):
         return sc.datetime('now', unit='ns') - sc.epoch(unit='ns')
 
     def get_messages(self) -> list[Message[sc.DataArray]]:
-        messages = []
+        messages = self._timing_messages()
         current_time = self._time_ns()
 
         # Only produce new messages if enough time has passed
@@ -105,6 +119,20 @@ class FakeLogdataSource(MessageSource[sc.DataArray]):
             self._current_index[name] = idx + 1
 
         return messages
+
+    def _timing_messages(self) -> list[Message[sc.DataArray]]:
+        if self._timing_stream is None:
+            return []
+        return [
+            self._make_message(
+                name=self._timing_stream,
+                data=sc.DataArray(
+                    sc.scalar(count, unit='dimensionless'),
+                    coords={'time': sc.scalar(time_ns, unit='ns')},
+                ),
+            )
+            for time_ns, count in self._timing.updates(time.time_ns())
+        ]
 
     def _make_message(self, name: str, data: sc.DataArray) -> Message[sc.DataArray]:
         """Create a message with the given data and timestamp."""

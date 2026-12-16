@@ -18,13 +18,11 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-#: Source names for synthetic LOG streams that are not real upstream f144s and
-#: are therefore not declared in :attr:`Instrument.streams`. The
+#: Units of synthetic LOG streams, by source name. They are not real upstream
+#: f144s and are therefore not declared in :attr:`Instrument.streams`. The
 #: ``chopper_cascade`` tick from :class:`ChopperSynthesizer` is the only such
-#: stream today; its value is a boolean "at setpoint" indicator and carries no
-#: unit (distinct from ``'dimensionless'``, which a number with cancelled units
-#: would have).
-_SYNTHETIC_LOG_SOURCES: frozenset[str] = frozenset({CHOPPER_CASCADE_SOURCE})
+#: stream today; its value is the source period.
+_SYNTHETIC_LOG_UNITS: dict[str, str] = {CHOPPER_CASCADE_SOURCE: 's'}
 
 #: Retained samples per log in this service, shallower than
 #: :data:`DEFAULT_MAX_SIZE`, which detector and reduction workflows need for their
@@ -49,8 +47,8 @@ class LogdataPreprocessorFactory(
     Factory for creating preprocessors for log data.
 
     Stream metadata (units etc.) is read from :attr:`Instrument.streams`. Sources
-    in :data:`_SYNTHETIC_LOG_SOURCES` are accepted as unit-less streams without a
-    corresponding stream record.
+    in :data:`_SYNTHETIC_LOG_UNITS` are accepted without a corresponding stream
+    record.
     """
 
     def __init__(self, *, instrument: Instrument) -> None:
@@ -72,8 +70,8 @@ class LogdataPreprocessorFactory(
                 )
                 if accumulator is not None:
                     return accumulator
-                if key.name in _SYNTHETIC_LOG_SOURCES:
-                    return ToNXlog(attrs={}, max_size=BACKFILL_MAX_SIZE)
+                if (units := _SYNTHETIC_LOG_UNITS.get(key.name)) is not None:
+                    return ToNXlog(attrs={'units': units}, max_size=BACKFILL_MAX_SIZE)
                 logger.warning(
                     "No attributes found for source name '%s'. "
                     "Messages will be dropped.",

@@ -7,9 +7,11 @@ from typing import NoReturn
 
 from ess.livedata.config import instrument_registry
 from ess.livedata.config.route_derivation import scope_stream_mapping
+from ess.livedata.config.source_pulses import SourcePulseTracker
 from ess.livedata.config.streams import get_stream_mapping
 from ess.livedata.kafka.device_synthesizer import DeviceSynthesizer
 from ess.livedata.kafka.routes import RoutingAdapterBuilder
+from ess.livedata.kafka.source_pulse_observer import SourcePulseObserver
 from ess.livedata.kafka.stream_counter import StreamCounter
 from ess.livedata.preprocessors.data_reduction import ReductionPreprocessorFactory
 from ess.livedata.service_factory import DataServiceBuilder, DataServiceRunner
@@ -40,8 +42,13 @@ def make_reduction_service_builder(
         .build()
     )
     service_name = 'data_reduction'
+    # Shared by the preprocessors, which rebin event data to its pattern, and the
+    # observer of the timing stream, which keeps it current.
+    source_pulses = SourcePulseTracker(instrument_config.source_pulses_override)
     preprocessor_factory = ReductionPreprocessorFactory(
-        instrument=instrument_config, group_by_pixel=group_by_pixel
+        instrument=instrument_config,
+        source_pulses=source_pulses,
+        group_by_pixel=group_by_pixel,
     )
     devices = instrument_config.devices
     return DataServiceBuilder(
@@ -51,7 +58,14 @@ def make_reduction_service_builder(
         adapter=adapter,
         preprocessor_factory=preprocessor_factory,
         stream_counter=stream_counter,
-        outer_source_wrapper=lambda src: DeviceSynthesizer(src, devices=devices),
+        outer_source_wrapper=lambda src: DeviceSynthesizer(
+            SourcePulseObserver(
+                src,
+                stream_name=instrument_config.source_pulse_stream,
+                tracker=source_pulses,
+            ),
+            devices=devices,
+        ),
     )
 
 

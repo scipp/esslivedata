@@ -89,6 +89,8 @@ instrument.add_logical_view(
     description='All voxels of the front layer of the mantle detector.',
     source_names=['mantle_detector'],
     transform=get_mantle_front_layer,
+    # The ICD numbers mantle rows from the top; reverse to put lab +y up.
+    reverse=('module/cassette/counter',),
 )
 wire_view_handle = instrument.add_logical_view(
     name='wire_view',
@@ -101,6 +103,9 @@ wire_view_handle = instrument.add_logical_view(
     transform=get_wire_view,
     roi_support=False,
     reduction_dim='strip',
+    # The ICD numbers mantle rows from the top; reverse to put lab +y up. The other
+    # banks keep the ICD figure layout.
+    reverse={'mantle_detector': ('module/cassette/counter',)},
 )
 strip_view_handle = instrument.add_logical_view(
     name='strip_view',
@@ -113,6 +118,7 @@ strip_view_handle = instrument.add_logical_view(
     transform=get_strip_view,
     roi_support=False,
     reduction_dim=['counter', 'wire'],
+    reverse={'mantle_detector': ('module/cassette',)},
 )
 
 

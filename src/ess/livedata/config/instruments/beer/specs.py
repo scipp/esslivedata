@@ -64,10 +64,10 @@ instrument = Instrument(
     ),
     source_metadata={
         'beer_detector_s2': SourceMetadata(
-            title='South Bank', description='Detector bank at -90 degrees.'
+            title='South Bank', description='Detector bank at +90 degrees (+x).'
         ),
         'beer_detector_n2': SourceMetadata(
-            title='North Bank', description='Detector bank at +90 degrees.'
+            title='North Bank', description='Detector bank at -90 degrees (-x).'
         ),
         'cbm1': SourceMetadata(title='Beam Monitor 1'),
         'cbm2': SourceMetadata(title='Beam Monitor 2'),
@@ -90,6 +90,8 @@ instrument.add_logical_view(
     source_names=detector_names,
     transform=get_bank_view,
     reduction_dim=['panel', 'y_bin', 'x_bin'],
+    # The NeXus baseline numbers y from the top of the bank.
+    reverse=('y',),
     device_outputs=DETECTOR_VIEW_DEVICES,
 )
 
@@ -100,6 +102,8 @@ instrument.add_logical_view(
     source_names=detector_names,
     transform=get_panel_view,
     reduction_dim=['y_bin', 'x_bin'],
+    # The NeXus baseline numbers y from the top of the bank.
+    reverse=('y',),
     output_ndim=3,
     roi_support=False,
 )

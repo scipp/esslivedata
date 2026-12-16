@@ -14,6 +14,8 @@ import pytest
 import scipp as sc
 import scippnexus as snx
 from ess.reduce.unwrap.lut import (
+    SourceBounds,
+    default_parameters,
     get_active_choppers,
     guess_pulse_stride_from_choppers,
 )
@@ -31,10 +33,12 @@ from ess.livedata.workflows.wavelength_lut_workflow import (
 from ess.livedata.workflows.wavelength_lut_workflow_specs import (
     CHOPPER_CASCADE_SOURCE,
     DETECTOR_LUT_OUTPUT,
+    SOURCE_EMISSION_TIME_MS,
     WAVELENGTH_BANDS_OUTPUT,
     CascadeBands,
     Pulse,
     SourceOffset,
+    SourceWavelengthRange,
     WavelengthLutParams,
 )
 
@@ -43,8 +47,9 @@ def _params() -> WavelengthLutParams:
     return WavelengthLutParams()
 
 
-def _trigger() -> dict[str, sc.DataArray]:
-    return {CHOPPER_CASCADE_SOURCE: sc.DataArray(sc.scalar(1))}
+def _trigger(source_period_s: float = 1 / 14) -> dict[str, sc.DataArray]:
+    """The trigger as the workflow receives it, an NXlog of the source period."""
+    return {CHOPPER_CASCADE_SOURCE: _nxlog(source_period_s, 's')}
 
 
 def _write_translation(group, z: float) -> None:
@@ -58,13 +63,7 @@ def _write_translation(group, z: float) -> None:
 
 
 def _write_chopper_nexus(
-    path: Path,
-    names: list[str],
-    *,
-    source_z: float = -25.0,
-    moderator_z: float | None = None,
-    source_probe: str | None = 'neutron',
-    lab_source: bool = False,
+    path: Path, names: list[str], *, moderator_z: float | None = -25.0
 ):
     """Build a minimal NeXus file with NXdisk_chopper groups + a neutron source.
 
@@ -74,29 +73,20 @@ def _write_chopper_nexus(
     yields a source-only file: the no-chopper geometry an instrument without
     choppers supplies.
 
-    By default the neutron source is a single ``NXsource`` at ``source_z``. When
-    ``moderator_z`` is given the file follows BIFROST's convention instead: the
-    ``NXsource`` is parked at the origin (accelerator metadata, position
-    irrelevant) and the real source is an ``NXmoderator`` at ``moderator_z``.
-
-    ``lab_source`` adds a second, non-neutron ``NXsource`` at the origin, as ODIN
-    does with its lab ``xray_source``. ``source_probe`` sets (or, when ``None``,
-    omits) the ``probe`` field that tells the two apart.
+    As in ESS files, the neutron source is an ``NXmoderator`` at ``moderator_z``
+    (omitted when ``None``) and the ``NXsource`` describes the accelerator,
+    parked at the origin.
     """
     with snx.File(path, 'w') as root:
         entry = root.create_class('entry', snx.NXentry)
         instrument = entry.create_class('instrument', snx.NXinstrument)
 
         source = instrument.create_class('source', snx.NXsource)
-        _write_translation(source, 0.0 if moderator_z is not None else source_z)
-        if source_probe is not None:
-            source.create_field('probe', sc.scalar(source_probe))
+        _write_translation(source, 0.0)
+        source.create_field('probe', sc.scalar('proton'))
         if moderator_z is not None:
             moderator = instrument.create_class('moderator', snx.NXmoderator)
             _write_translation(moderator, moderator_z)
-        if lab_source:
-            xray = instrument.create_class('xray_source', snx.NXsource)
-            _write_translation(xray, 0.0)
 
         for i, name in enumerate(names):
             chop = instrument.create_class(name, snx.NXdisk_chopper)
@@ -198,6 +188,29 @@ class TestSourceOffset:
         assert SourceOffset(offset=-3.0).get().fields.z.value == -3.0
 
 
+class TestSourceWavelengthRange:
+    def test_defaults_match_essreduce(self) -> None:
+        bounds = default_parameters()[SourceBounds]
+        start, stop = SourceWavelengthRange().get()
+        assert_identical(start, bounds.wavelength[0].to(unit='angstrom'))
+        assert_identical(stop, bounds.wavelength[1].to(unit='angstrom'))
+
+    def test_stated_emission_time_matches_essreduce(self) -> None:
+        bounds = default_parameters()[SourceBounds]
+        assert tuple(t.to(unit='ms').value for t in bounds.time) == (
+            SOURCE_EMISSION_TIME_MS
+        )
+
+    @pytest.mark.parametrize(('start', 'stop'), [(15.0, 15.0), (20.0, 15.0)])
+    def test_rejects_start_not_below_stop(self, start: float, stop: float) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            SourceWavelengthRange(start=start, stop=stop)
+
+    def test_rejects_non_positive_start(self) -> None:
+        with pytest.raises(pydantic.ValidationError):
+            SourceWavelengthRange(start=0.0)
+
+
 class TestNoChopperWorkflow:
     def test_produces_table_with_expected_dims(self, lut: sc.DataArray) -> None:
         assert lut.dims == ('distance', 'event_time_offset')
@@ -243,9 +256,38 @@ class TestNoChopperWorkflow:
             table.coords['time_resolution'], params.time_resolution.get()
         )
         assert_allclose(
-            table.coords['pulse_period'].to(unit='s'), params.pulse.get_period()
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1 / 14, unit='s')
         )
         assert int(table.coords['pulse_stride'].value) == params.pulse.stride
+
+    def test_table_spans_the_source_period_of_the_trigger(
+        self, no_chopper_geometry: Path
+    ) -> None:
+        wf = _build_no_chopper_workflow(no_chopper_geometry)
+        wf.accumulate(_trigger(source_period_s=1.0), start_time=0, end_time=1)
+        table = wf.finalize()[DETECTOR_LUT_OUTPUT]
+
+        assert_allclose(
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1.0, unit='s')
+        )
+        assert int(table.coords['pulse_stride'].value) == 1
+        assert table.coords['event_time_offset'][-1].to(unit='s') >= sc.scalar(
+            1.0, unit='s'
+        )
+
+    def test_new_trigger_rebuilds_the_table_for_its_source_period(
+        self, no_chopper_geometry: Path
+    ) -> None:
+        wf = _build_no_chopper_workflow(no_chopper_geometry)
+        wf.accumulate(_trigger(source_period_s=1 / 14), start_time=0, end_time=1)
+        wf.finalize()
+
+        wf.accumulate(_trigger(source_period_s=1.0), start_time=1, end_time=2)
+        table = wf.finalize()[DETECTOR_LUT_OUTPUT]
+
+        assert_allclose(
+            table.coords['pulse_period'].to(unit='s'), sc.scalar(1.0, unit='s')
+        )
 
     def test_clear_then_retrigger_produces_fresh_table(
         self, no_chopper_geometry: Path
@@ -458,49 +500,13 @@ class TestMultiChopperWorkflow:
         )
         assert int(table.coords['pulse_stride'].value) == 1
 
-    def test_distance_measured_from_moderator_not_accelerator_source(
-        self, tmp_path: Path
-    ) -> None:
-        # BIFROST models the moderator as NXmoderator and reserves NXsource for
-        # accelerator metadata at the origin. essreduce keys the cascade
-        # reference off the unique NXsource, so measuring from it would place
-        # the upstream choppers behind the source (negative distance) and the
-        # cascade would reject them. The workflow resolves the source from the
-        # NXmoderator instead, so the table computes.
-        path = tmp_path / 'moderator_choppers.nxs'
-        _write_chopper_nexus(path, ['chopper1', 'chopper2'], moderator_z=-25.0)
-        table = _run_chopper_lut(
-            path,
-            ['chopper1', 'chopper2'],
-            {'chopper1': (-14.0, 0.0), 'chopper2': (-14.0, 0.0)},
-        )
-        assert table.dims == ('distance', 'event_time_offset')
-        assert np.isfinite(table.values).any()
-
-    def test_file_phase_log_does_not_override_streamed_delay(
-        self, two_chopper_geometry: Path, tmp_path: Path
-    ) -> None:
-        # ESTIA's writer stores the in-phase status flag as the chopper's
-        # ``phase``. DiskChopper.from_nexus would take a ``phase`` field over the
-        # delay, so the streamed delay setpoint must win regardless.
-        path = tmp_path / 'phase_log.nxs'
-        _write_chopper_nexus(path, ['chopper1', 'chopper2'])
-        with h5py.File(path, 'a') as f:
-            for name in ('chopper1', 'chopper2'):
-                grp = f[f'/entry/instrument/{name}'].create_group('phase')
-                grp.attrs['NX_class'] = 'NXlog'
-                grp.create_dataset('time', shape=(0,), dtype='int64').attrs['units'] = (
-                    'ns'
-                )
-                grp.create_dataset('value', shape=(0,), dtype='float64')
-        setpoints = {'chopper1': (-14.0, 0.0), 'chopper2': (-14.0, 1_000_000.0)}
-
-        with_phase = _run_chopper_lut(path, ['chopper1', 'chopper2'], setpoints)
-        without = _run_chopper_lut(
-            two_chopper_geometry, ['chopper1', 'chopper2'], setpoints
-        )
-
-        np.testing.assert_allclose(with_phase.values, without.values)
+    def test_missing_moderator_raises(self, tmp_path: Path) -> None:
+        # The NXsource sits at the accelerator, so it must not stand in for a
+        # missing moderator.
+        path = tmp_path / 'no_moderator.nxs'
+        _write_chopper_nexus(path, ['chopper1'], moderator_z=None)
+        with pytest.raises(ValueError, match='NXmoderator'):
+            _run_chopper_lut(path, ['chopper1'], {'chopper1': (-14.0, 0.0)})
 
     def test_missing_chopper_in_artifact_raises(self, tmp_path: Path) -> None:
         # A configured chopper absent from the geometry artifact is not validated
@@ -523,7 +529,7 @@ class TestSourceOffsetWorkflow:
         # from the source. A +2 m offset moves the source downstream to -23 m,
         # shrinking every chopper's distance-from-source by 2 m.
         path = tmp_path / 'moderator_choppers.nxs'
-        _write_chopper_nexus(path, ['chopper1', 'chopper2'], moderator_z=-25.0)
+        _write_chopper_nexus(path, ['chopper1', 'chopper2'])
         names = ['chopper1', 'chopper2']
         setpoints = {'chopper1': (-14.0, 0.0), 'chopper2': (-14.0, 0.0)}
 
@@ -539,24 +545,6 @@ class TestSourceOffsetWorkflow:
         base_d = base.coords['distance']
         shifted_d = shifted.coords['distance']
         assert_identical(base_d.max() - sc.scalar(2.0, unit='m'), shifted_d.max())
-
-    def test_offset_applies_without_moderator(self, two_chopper_geometry: Path) -> None:
-        # NXsource-only file (no moderator): the offset still shifts the
-        # reference, exercising the NXsource branch. The table differs from the
-        # unshifted one and remains finite.
-        names = ['chopper1', 'chopper2']
-        setpoints = {'chopper1': (-14.0, 0.0), 'chopper2': (-14.0, 0.0)}
-        base = _run_chopper_lut(two_chopper_geometry, names, setpoints)
-        shifted = _run_chopper_lut(
-            two_chopper_geometry,
-            names,
-            setpoints,
-            params=WavelengthLutParams(source=SourceOffset(offset=1.5)),
-        )
-        assert np.isfinite(shifted.values).any()
-        assert not np.array_equal(
-            np.nan_to_num(base.values), np.nan_to_num(shifted.values)
-        )
 
 
 class TestDa00RoundTrip:
@@ -580,38 +568,3 @@ class TestDa00RoundTrip:
             'time_resolution',
         ):
             assert_identical(restored.coords[name], lut.coords[name])
-
-
-class TestAmbiguousSource:
-    def test_lab_source_alongside_neutron_source_is_ignored(
-        self, tmp_path: Path
-    ) -> None:
-        # ODIN carries a lab xray_source in entry/instrument next to the neutron
-        # source. Both are NXsource, so picking "the" NXsource is ambiguous; the
-        # workflow selects on probe='neutron' and the table computes as usual.
-        path = tmp_path / 'lab_source_choppers.nxs'
-        _write_chopper_nexus(path, ['chopper1', 'chopper2'], lab_source=True)
-        table = _run_chopper_lut(
-            path,
-            ['chopper1', 'chopper2'],
-            {'chopper1': (-14.0, 0.0), 'chopper2': (-14.0, 0.0)},
-        )
-        assert table.dims == ('distance', 'event_time_offset')
-        assert np.isfinite(table.values).any()
-
-    def test_undistinguishable_sources_raise(self, tmp_path: Path) -> None:
-        # Without probe there is nothing to select on. Failing loudly beats
-        # silently measuring the cascade from whichever source came first.
-        path = tmp_path / 'ambiguous_choppers.nxs'
-        _write_chopper_nexus(path, ['chopper1'], lab_source=True, source_probe=None)
-        with pytest.raises(ValueError, match='xray_source'):
-            _run_chopper_lut(path, ['chopper1'], {'chopper1': (-14.0, 0.0)})
-
-    def test_sole_non_neutron_source_raises(self, tmp_path: Path) -> None:
-        # Some files put only the accelerator NXsource (probe='proton') under
-        # entry/instrument, with the beamline source elsewhere or absent.
-        # Taking the only group would measure the cascade from the accelerator.
-        path = tmp_path / 'proton_source_choppers.nxs'
-        _write_chopper_nexus(path, ['chopper1'], source_probe='proton')
-        with pytest.raises(ValueError, match='Cannot identify the beamline'):
-            _run_chopper_lut(path, ['chopper1'], {'chopper1': (-14.0, 0.0)})
