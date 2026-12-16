@@ -2,9 +2,18 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 """Shared test fixtures for dashboard tests."""
 
+import logging
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import panel as pn
 import pydantic
 import pytest
 import scipp as sc
+from cryptography.fernet import Fernet
+from tornado.httpclient import AsyncHTTPClient
 
 from ess.livedata.config.workflow_spec import (
     REDUCTION,
@@ -17,6 +26,7 @@ from ess.livedata.dashboard.command_service import CommandService
 from ess.livedata.dashboard.data_service import DataService
 from ess.livedata.dashboard.job_orchestrator import JobOrchestrator
 from ess.livedata.dashboard.job_service import JobService
+from ess.livedata.dashboard.reduction import ReductionApp
 from ess.livedata.fakes import FakeMessageSink
 
 
@@ -138,3 +148,58 @@ def data_service():
 def job_service():
     """Create a JobService for testing."""
     return JobService()
+
+
+@pytest.fixture
+def clean_auth_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Isolate login tests from the host's environment, and restore what the login
+    configuration and the server set."""
+    monkeypatch.setattr(pn.state, 'encryption', None)
+    monkeypatch.setattr(pn.config, 'authorize_callback', None)
+    monkeypatch.setattr(pn.config, 'oauth_provider', None)
+    http_client = AsyncHTTPClient.configured_class()
+    # A snapshot rather than monkeypatch: discovery writes to the environment.
+    saved = dict(os.environ)
+    prefixes = ('PANEL_', 'BOKEH_', 'LIVEDATA_OAUTH', 'LIVEDATA_REQUIRE')
+    for var in list(os.environ):
+        if var.startswith(prefixes) or var == 'LIVEDATA_DASHBOARD_PASSWORD':
+            del os.environ[var]
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    AsyncHTTPClient.configure(http_client)
+
+
+@pytest.fixture
+def oauth_env(clean_auth_state: None) -> dict[str, str]:
+    """A complete OAuth configuration, set in the environment."""
+    secret = 'do-not-leak-this-value'  # noqa: S105
+    env = {
+        'PANEL_OAUTH_PROVIDER': 'generic',
+        'PANEL_OAUTH_KEY': 'client-id',
+        'PANEL_OAUTH_SECRET': secret,
+        'PANEL_COOKIE_SECRET': secret,
+        'PANEL_OAUTH_ENCRYPTION': Fernet.generate_key().decode(),
+        'PANEL_OAUTH_REDIRECT_URI': 'https://dashboard.example.org/oauth-redirect',
+        'PANEL_OAUTH_JWT_USER': 'sub',
+        'PANEL_OAUTH_AUTHORIZE_URL': 'https://idp.example.org/authorize',
+        'PANEL_OAUTH_TOKEN_URL': 'https://idp.example.org/token',
+        'PANEL_OAUTH_USER_URL': 'https://idp.example.org/userinfo',
+    }
+    os.environ.update(env)
+    return env
+
+
+@pytest.fixture
+def serve_kwargs(
+    oauth_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The arguments the dashboard passes to pn.serve, given the environment."""
+    served: list[dict] = []
+    monkeypatch.setattr(pn, 'serve', lambda *args, **kwargs: served.append(kwargs))
+    monkeypatch.setattr('atexit.register', lambda func: func)
+    app = ReductionApp(
+        log_level=logging.INFO, transport='none', config_dir=str(tmp_path)
+    )
+    app.run_forever()
+    return served[0]

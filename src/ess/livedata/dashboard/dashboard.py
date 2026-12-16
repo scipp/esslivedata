@@ -12,7 +12,7 @@ import panel as pn
 
 from ess.livedata import ServiceBase, __version__, format_version
 
-from .auth import UNLOCK_PATH, UnlockHandler, configure_auth, get_login_endpoint
+from .auth import configure_auth, get_login_endpoint
 from .config_store import ConfigStoreManager
 from .dashboard_services import (
     DEFAULT_SESSION_STALE_TIMEOUT,
@@ -23,6 +23,7 @@ from .fake_backend import FakeBackendTransport
 from .favicon import instrument_favicon
 from .kafka_transport import DashboardKafkaTransport
 from .loop_monitor import start_loop_monitor
+from .password_gate import configure_password_gate
 from .session_paused import SESSION_PAUSED_PATH, SessionPausedHandler
 from .session_registry import SessionId
 from .session_updater import SessionUpdater
@@ -124,6 +125,7 @@ class DashboardBase(ServiceBase, ABC):
         self._auto_start = auto_start
         self._collapsed_sidebar = collapsed_sidebar
         self._oauth_provider = configure_auth()
+        self._auth_routes = configure_password_gate(self._oauth_provider)
         self._unused_session_lifetime_seconds = unused_session_lifetime_seconds
         self._hidden_tab_grace_seconds = hidden_tab_grace_seconds
         if theme not in THEMES:
@@ -459,11 +461,6 @@ class DashboardBase(ServiceBase, ABC):
         import atexit
 
         atexit.register(self.stop)
-        patterns: list[tuple[str, type]] = [
-            (f'/{SESSION_PAUSED_PATH}', SessionPausedHandler)
-        ]
-        if self._oauth_provider:
-            patterns.append((f'/{UNLOCK_PATH}', UnlockHandler))
         try:
             pn.serve(
                 self.create_layout,
@@ -483,7 +480,10 @@ class DashboardBase(ServiceBase, ABC):
                 check_unused_sessions_milliseconds=int(
                     self._unused_session_lifetime_seconds * 1000
                 ),
-                extra_patterns=patterns,
+                extra_patterns=[
+                    (f'/{SESSION_PAUSED_PATH}', SessionPausedHandler),
+                    *self._auth_routes,
+                ],
             )
         except KeyboardInterrupt:
             self._logger.info("Keyboard interrupt received, shutting down...")

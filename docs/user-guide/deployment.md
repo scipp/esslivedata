@@ -74,9 +74,11 @@ If the host reaches the provider only through an outbound proxy, set `HTTPS_PROX
 
 The dashboard refuses to start if this configuration is incomplete, or if the provider cannot be reached at startup.
 
-After the login the dashboard asks for a password, which the instrument team hands out to the people who should watch it. Every open dashboard costs the server time, so this keeps the number of viewers small. A browser asks again after 30 days, after a different user logged in on it, or after the password changed. Changing the password needs a restart of the dashboard. For now the password is the constant `_PASSWORD` in `ess.livedata.dashboard.auth`, the same for every instrument.
+### Dashboard password
 
-There are no access levels: everyone who logged in and entered the password has full control of the dashboard.
+OAuth admits every account the provider accepts for the client, at ESS every employee. To keep the number of people watching a dashboard small (every open dashboard costs the server time), set `LIVEDATA_DASHBOARD_PASSWORD` to a password that the instrument team hands out. After the login the dashboard then asks for it once per browser and user. It asks again after 30 days, after a different user logged in on the browser, or after the password changed. Changing the password needs a restart of the dashboard. Without the variable there is no password; set without OAuth, the dashboard refuses to start.
+
+There are no access levels: everyone who got in has full control of the dashboard.
 
 ## Kafka TLS in Containers
 
