@@ -2,10 +2,9 @@
 # Copyright (c) 2026 Scipp contributors (https://github.com/scipp)
 import asyncio
 import json
-import logging
 import os
-from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import panel as pn
 import pytest
@@ -13,43 +12,8 @@ from cryptography.fernet import Fernet
 from tornado.httpclient import AsyncHTTPClient, HTTPClientError
 
 from ess.livedata.dashboard.auth import configure_auth
-from ess.livedata.dashboard.reduction import ReductionApp
 
-SECRET = 'do-not-leak-this-value'  # noqa: S105
-ENCRYPTION_KEY = Fernet.generate_key().decode()
-
-
-@pytest.fixture(autouse=True)
-def clean_auth_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Isolate from the host's environment and restore what configure_auth sets."""
-    monkeypatch.setattr(pn.state, 'encryption', None)
-    http_client = AsyncHTTPClient.configured_class()
-    # A snapshot rather than monkeypatch: discovery writes to the environment.
-    saved = dict(os.environ)
-    for var in list(os.environ):
-        if var.startswith(('PANEL_', 'BOKEH_', 'LIVEDATA_OAUTH', 'LIVEDATA_REQUIRE')):
-            del os.environ[var]
-    yield
-    os.environ.clear()
-    os.environ.update(saved)
-    AsyncHTTPClient.configure(http_client)
-
-
-@pytest.fixture
-def oauth_env() -> None:
-    """A complete configuration."""
-    os.environ.update(
-        PANEL_OAUTH_PROVIDER='generic',
-        PANEL_OAUTH_KEY='client-id',
-        PANEL_OAUTH_SECRET=SECRET,
-        PANEL_COOKIE_SECRET=SECRET,
-        PANEL_OAUTH_ENCRYPTION=ENCRYPTION_KEY,
-        PANEL_OAUTH_REDIRECT_URI='https://dashboard.example.org/oauth-redirect',
-        PANEL_OAUTH_JWT_USER='sub',
-        PANEL_OAUTH_AUTHORIZE_URL='https://idp.example.org/authorize',
-        PANEL_OAUTH_TOKEN_URL='https://idp.example.org/token',  # noqa: S106
-        PANEL_OAUTH_USER_URL='https://idp.example.org/userinfo',
-    )
+pytestmark = pytest.mark.usefixtures('clean_auth_state')
 
 
 def test_no_configuration_means_no_login() -> None:
@@ -63,25 +27,19 @@ def test_required_login_without_provider_refuses_to_start() -> None:
         configure_auth()
 
 
-def test_complete_configuration_enables_login_and_encryption(oauth_env: None) -> None:
+def test_complete_configuration_enables_login_and_encryption(
+    oauth_env: dict[str, str],
+) -> None:
     assert configure_auth() == 'generic'
     token = pn.state.encryption.encrypt(b'token')
-    assert Fernet(ENCRYPTION_KEY).decrypt(token) == b'token'
+    key = oauth_env['PANEL_OAUTH_ENCRYPTION']
+    assert Fernet(key).decrypt(token) == b'token'
 
 
-def test_server_is_given_the_provider(
-    oauth_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_server_is_given_the_provider(serve_kwargs: dict[str, Any]) -> None:
     """Without the provider keyword pn.serve installs no login, whatever the env."""
-    served: list[dict] = []
-    monkeypatch.setattr(pn, 'serve', lambda *args, **kwargs: served.append(kwargs))
-    monkeypatch.setattr('atexit.register', lambda func: func)
-    app = ReductionApp(
-        log_level=logging.INFO, transport='none', config_dir=str(tmp_path)
-    )
-    app.run_forever()
-    assert served[0]['oauth_provider'] == 'generic'
-    assert served[0]['login_endpoint'] == '/oauth-redirect'
+    assert serve_kwargs['oauth_provider'] == 'generic'
+    assert serve_kwargs['login_endpoint'] == '/oauth-redirect'
 
 
 def test_oauth_variable_without_provider_refuses_to_start() -> None:
@@ -91,7 +49,7 @@ def test_oauth_variable_without_provider_refuses_to_start() -> None:
         configure_auth()
 
 
-def test_missing_username_claim_refuses_to_start(oauth_env: None) -> None:
+def test_missing_username_claim_refuses_to_start(oauth_env: dict[str, str]) -> None:
     """Panel would otherwise look for an email claim PING does not send, and every
     login would fail."""
     del os.environ['PANEL_OAUTH_JWT_USER']
@@ -99,7 +57,7 @@ def test_missing_username_claim_refuses_to_start(oauth_env: None) -> None:
         configure_auth()
 
 
-def test_any_websocket_origin_refuses_to_start(oauth_env: None) -> None:
+def test_any_websocket_origin_refuses_to_start(oauth_env: dict[str, str]) -> None:
     """The image sets '*'; with login it would accept the cookie from any site."""
     os.environ['BOKEH_ALLOW_WS_ORIGIN'] = 'dashboard.example.org,*'
     with pytest.raises(ValueError, match='BOKEH_ALLOW_WS_ORIGIN'):
@@ -109,15 +67,15 @@ def test_any_websocket_origin_refuses_to_start(oauth_env: None) -> None:
 @pytest.mark.parametrize(
     'var', ['PANEL_OAUTH_SECRET', 'PANEL_COOKIE_SECRET', 'PANEL_OAUTH_ENCRYPTION']
 )
-def test_missing_secret_refuses_to_start(var: str, oauth_env: None) -> None:
+def test_missing_secret_refuses_to_start(var: str, oauth_env: dict[str, str]) -> None:
     del os.environ[var]
     with pytest.raises(ValueError, match=var) as excinfo:
         configure_auth()
-    assert SECRET not in str(excinfo.value)
+    assert oauth_env['PANEL_OAUTH_SECRET'] not in str(excinfo.value)
 
 
 def test_endpoints_come_from_the_discovery_document(
-    oauth_env: None, tmp_path: Path
+    oauth_env: dict[str, str], tmp_path: Path
 ) -> None:
     document = {'token_endpoint': 'https://idp.example.org/discovered'}
     discovery = tmp_path / 'openid-configuration'
@@ -131,7 +89,9 @@ def test_endpoints_come_from_the_discovery_document(
     assert os.environ['PANEL_OAUTH_USER_URL'] == 'https://idp.example.org/userinfo'
 
 
-def test_token_request_goes_through_proxy_from_environment(oauth_env: None) -> None:
+def test_token_request_goes_through_proxy_from_environment(
+    oauth_env: dict[str, str],
+) -> None:
     """Hosts at ESS reach the provider only through a proxy; without it login times
     out on the redirect, long after startup succeeded."""
     configure_auth()
