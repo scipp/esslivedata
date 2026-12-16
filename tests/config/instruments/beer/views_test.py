@@ -3,13 +3,12 @@
 """Tests for BEER logical detector views.
 
 No BEER geometry file is available to the tests, so the bank layout is rebuilt
-from the NeXus baseline as found in ``coda_beer_999999_00030908.hdf`` (and in
-the geometry extracted from it, ``geometry-beer-2026-11-18.nxs``):
+from the NeXus baseline as found in ``coda_beer_999999_00032989.hdf``:
 
 - ``detector_number[i, j, k] = first + i + 1000 * j + 1_000_000 * k``.
 - ``x_pixel_offset`` runs along ``i``, ``y_pixel_offset`` along ``j`` (both from
   +0.4995 m down to -0.4995 m in 1 mm steps), ``z_pixel_offset`` along ``k``
-  (-9.5 mm to +9.5 mm, 12 panels).
+  (-104.5 mm to +104.5 mm, 12 panels at a 19 mm pitch).
 - Placement: translation by 2 m along z, then rotation about y by +90 degrees
   (``beer_detector_s2``) or -90 degrees (``beer_detector_n2``).
 
