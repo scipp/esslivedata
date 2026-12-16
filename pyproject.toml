@@ -57,7 +57,8 @@ test = [
     "cryptography",
     "pycurl",
     "holoviews>=1.23.0",
-    "panel>=1.9.3",
+    # 1.9.5 authorizes the websocket, which the dashboard password relies on.
+    "panel>=1.9.5",
     "param",
     "pytest",
     "pytest-benchmark",
@@ -106,7 +107,8 @@ dashboard = [
   "cryptography",
   "pycurl",
   "holoviews>=1.23.0",
-  "panel>=1.9.3",
+  # 1.9.5 authorizes the websocket, which the dashboard password relies on.
+  "panel>=1.9.5",
   "param",
   # zoneinfo data for the facility timezone (dashboard/facility_time.py), which
   # slim container images may lack.
