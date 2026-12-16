@@ -12,11 +12,11 @@ from .._ess import (
     make_dev_stream_mapping,
     make_f144_log_lut,
 )
-from .specs import PANEL_RESOLUTION, instrument
+from .specs import PANEL_RESOLUTION, detector_names, instrument
 
 detector_fakes = {
-    f'detector_panel_{i}': (i * PANEL_RESOLUTION**2 + 1, (i + 1) * PANEL_RESOLUTION**2)
-    for i in range(3)
+    name: (i * PANEL_RESOLUTION**2 + 1, (i + 1) * PANEL_RESOLUTION**2)
+    for i, name in enumerate(detector_names)
 }
 
 
@@ -24,15 +24,15 @@ def _make_nmx_detectors() -> StreamLUT:
     """
     NMX detector mapping.
 
-    All three panels publish under the same source name and are told apart by
-    their topic alone, as confirmed by the ``topic`` and ``source`` attributes
-    the file writer records on each panel's ``NXevent_data`` group.
+    All panels publish under the same source name and are told apart by
+    their topic alone, as confirmed for panels 0-2 by the ``topic`` and
+    ``source`` attributes the file writer records on each panel's
+    ``NXevent_data`` group. No run file contains panel 3 so far; its topic
+    follows the same pattern.
     """
     return {
-        InputStreamKey(
-            topic=f'nmx_detector_p{panel}', source_name='nmx'
-        ): f'detector_panel_{panel}'
-        for panel in range(3)
+        InputStreamKey(topic=f'nmx_detector_p{panel}', source_name='nmx'): name
+        for panel, name in enumerate(detector_names)
     }
 
 

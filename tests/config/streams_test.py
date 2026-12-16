@@ -51,7 +51,7 @@ def test_every_declared_detector_is_the_target_of_an_input_stream(
 
 def test_nmx_panels_are_told_apart_by_topic_alone() -> None:
     # The file writer records source='nmx' and topic='nmx_detector_p{i}' on
-    # every panel's NXevent_data group, so the topic carries the whole
+    # each panel's NXevent_data group, so the topic carries the whole
     # distinction and the panel index has to line up with it.
     mapping = streams.get_stream_mapping(instrument='nmx', dev=False)
 
@@ -59,7 +59,7 @@ def test_nmx_panels_are_told_apart_by_topic_alone() -> None:
         InputStreamKey(topic=f'nmx_detector_p{panel}', source_name='nmx'): (
             f'detector_panel_{panel}'
         )
-        for panel in range(3)
+        for panel in range(4)
     }
 
 

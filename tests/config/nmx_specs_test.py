@@ -26,7 +26,7 @@ def instrument() -> Instrument:
     return nmx
 
 
-@pytest.mark.parametrize('panel', range(3))
+@pytest.mark.parametrize('panel', range(4))
 def test_panel_is_ingested_on_a_named_grid_from_its_own_id_base(
     instrument: Instrument, panel: int
 ) -> None:

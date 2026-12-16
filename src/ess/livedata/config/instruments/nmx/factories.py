@@ -8,16 +8,17 @@ import scipp as sc
 
 from ess.livedata.config import Instrument
 
-from .specs import PANEL_RESOLUTION
+from .specs import PANEL_RESOLUTION, detector_names
 
 
 def setup_factories(instrument: Instrument) -> None:
     """Initialize NMX-specific factories and configure detectors.
 
     Each panel enumerates its ids contiguously in row-major order, 1-based and
-    one block per panel, matching ``detector_number`` in the run files exactly.
-    That is the layout the reduced-resolution ingest configured in ``specs.py``
-    inverts.
+    one block per panel, matching ``detector_number`` in the run files exactly
+    for panels 0-2. No run file contains panel 3 so far; its ids are assumed to
+    be the next block. That is the layout the reduced-resolution ingest
+    configured in ``specs.py`` inverts.
 
     The axis order follows the run files too, where ``x_pixel_offset`` carries
     ``axis=1`` and ``y_pixel_offset`` ``axis=2``, making x the slow dimension.
@@ -29,9 +30,9 @@ def setup_factories(instrument: Instrument) -> None:
     dim = 'detector_number'
     sizes = {'x': PANEL_RESOLUTION, 'y': PANEL_RESOLUTION}
     pixels = PANEL_RESOLUTION**2
-    for panel in range(3):
+    for panel, name in enumerate(detector_names):
         instrument.configure_detector(
-            f'detector_panel_{panel}',
+            name,
             detector_number=sc.arange(
                 'detector_number',
                 panel * pixels + 1,
