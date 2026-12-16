@@ -41,7 +41,7 @@ def _lab_pixels(source_name: str) -> sc.DataArray:
             [
                 0.4995 - 0.001 * i,
                 0.4995 - 0.001 * j,
-                np.linspace(-0.0095, 0.0095, 12)[k],
+                np.linspace(-0.1045, 0.1045, 12)[k],
             ],
             axis=1,
         ),

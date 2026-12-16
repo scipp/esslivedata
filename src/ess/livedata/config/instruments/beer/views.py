@@ -10,7 +10,7 @@ in specs.py.
 import scipp as sc
 
 #: Logical shape of one BEER detector bank, from ``detector_number`` in the
-#: NeXus baseline: 12 panels stacked over 19 mm of depth, each 1000x1000 pixels
+#: NeXus baseline: 12 panels stacked in depth at a 19 mm pitch, each 1000x1000 pixels
 #: of 1 mm. The panel axis is the one the instrument team sums over to go from
 #: per-panel to per-bank images. Pixel IDs count up fastest along
 #: ``x_pixel_offset``, then ``y_pixel_offset``, then panel, as the ``axis``
