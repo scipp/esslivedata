@@ -73,6 +73,11 @@ def _copy_detector_fields(
             _create_compressed(dst_group, field, src_group[field][:])
             _copy_attributes(src_group[field], dst_group[field])
     _copy_depends_on(src_group, dst_group)
+    # Without a signal field scippnexus cannot load the group as NXdetector and
+    # falls back to a plain DataGroup, so keep each event group's schema.
+    for name, child in src_group.items():
+        if isinstance(child, h5py.Group) and _nx_class(child) == 'NXevent_data':
+            _copy_empty_placeholder(child, dst_group.create_group(name))
     if use_pixel_shape and 'pixel_shape' in src_group:
         src_group.copy('pixel_shape', dst_group)
 
@@ -88,14 +93,15 @@ def _nx_class(obj: h5py.Group | h5py.Dataset) -> str:
     return str(nx_class)
 
 
-def _copy_nxlog_placeholder(src: h5py.Group, dst: h5py.Group) -> None:
-    """Copy an NXlog group, trimming length-N datasets to length 0.
+def _copy_empty_placeholder(src: h5py.Group, dst: h5py.Group) -> None:
+    """Copy a data group such as NXlog or NXevent_data, trimming it to length 0.
 
-    Production NeXus files may contain logs with thousands of samples; the
-    geometry artifact wants only the schema (dtype, units, attributes) so
-    downstream consumers see the field shape without historical data.
-    Scalar datasets are kept verbatim; nested groups (including any further
-    NXlogs) are dispatched through :func:`_copy_child`.
+    Production NeXus files may contain logs with thousands of samples and
+    millions of events; the geometry artifact wants only the schema (dtype,
+    units, attributes) so downstream consumers see the field shape without the
+    recorded data. Every dataset with at least one dimension is trimmed to
+    length 0 along its first; scalar datasets are kept verbatim; nested groups
+    (including any further NXlogs) are dispatched through :func:`_copy_child`.
     """
     _copy_attributes(src, dst)
     for child_name, child in src.items():
@@ -124,7 +130,7 @@ def _copy_child(src: h5py.Group, key: str, dst: h5py.Group) -> None:
         src.copy(key, dst)
         return
     if _nx_class(child) == 'NXlog':
-        _copy_nxlog_placeholder(child, dst.create_group(key))
+        _copy_empty_placeholder(child, dst.create_group(key))
         return
     sub_dst = dst.create_group(key)
     _copy_attributes(child, sub_dst)
