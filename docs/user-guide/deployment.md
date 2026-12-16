@@ -74,7 +74,9 @@ If the host reaches the provider only through an outbound proxy, set `HTTPS_PROX
 
 The dashboard refuses to start if this configuration is incomplete, or if the provider cannot be reached at startup.
 
-There are no access levels: any account the provider accepts for this client has full control of the dashboard. To limit who can log in, restrict the client at the provider.
+After the login the dashboard asks for a password, which the instrument team hands out to the people who should watch it. Every open dashboard costs the server time, so this keeps the number of viewers small. A browser asks again after 30 days, after a different user logged in on it, or after the password changed. Changing the password needs a restart of the dashboard. For now the password is the constant `_PASSWORD` in `ess.livedata.dashboard.auth`, the same for every instrument.
+
+There are no access levels: everyone who logged in and entered the password has full control of the dashboard.
 
 ## Kafka TLS in Containers
 

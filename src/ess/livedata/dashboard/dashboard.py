@@ -12,7 +12,7 @@ import panel as pn
 
 from ess.livedata import ServiceBase, __version__, format_version
 
-from .auth import configure_auth, get_login_endpoint
+from .auth import UNLOCK_PATH, UnlockHandler, configure_auth, get_login_endpoint
 from .config_store import ConfigStoreManager
 from .dashboard_services import (
     DEFAULT_SESSION_STALE_TIMEOUT,
@@ -459,6 +459,11 @@ class DashboardBase(ServiceBase, ABC):
         import atexit
 
         atexit.register(self.stop)
+        patterns: list[tuple[str, type]] = [
+            (f'/{SESSION_PAUSED_PATH}', SessionPausedHandler)
+        ]
+        if self._oauth_provider:
+            patterns.append((f'/{UNLOCK_PATH}', UnlockHandler))
         try:
             pn.serve(
                 self.create_layout,
@@ -478,7 +483,7 @@ class DashboardBase(ServiceBase, ABC):
                 check_unused_sessions_milliseconds=int(
                     self._unused_session_lifetime_seconds * 1000
                 ),
-                extra_patterns=[(f'/{SESSION_PAUSED_PATH}', SessionPausedHandler)],
+                extra_patterns=patterns,
             )
         except KeyboardInterrupt:
             self._logger.info("Keyboard interrupt received, shutting down...")
