@@ -18,6 +18,7 @@ from ess.reduce.nexus.types import (
 from ess.reduce.nexus.workflow import GenericNeXusWorkflow
 from scipp.testing import assert_identical
 
+from ess.livedata.config.instruments.tbl.views import name_image_dims
 from ess.livedata.preprocessors.detector_data import get_nexus_geometry_filename
 from tests.helpers.logical_view import project_pixels
 
@@ -142,3 +143,13 @@ def test_ngem_image_is_upright_as_seen_from_sample() -> None:
     image = project_pixels('tbl', 'ngem_detector_view', 'ngem', _lab_positions('ngem'))
     assert image.dims == ('y', 'x')
     _assert_image_upright_as_seen_from_sample(image)
+
+
+@pytest.mark.parametrize(
+    'grid_dims',
+    [('y_pixel_offset', 'x_pixel_offset'), ('dim_1', 'dim_0')],
+    ids=['nxdetector-artifact', 'positional'],
+)
+def test_timepix3_image_dims_are_y_x(grid_dims: tuple[str, str]) -> None:
+    grid = sc.DataArray(sc.zeros(dims=grid_dims, shape=[2, 3]))
+    assert name_image_dims(grid, 'timepix3').sizes == {'y': 2, 'x': 3}

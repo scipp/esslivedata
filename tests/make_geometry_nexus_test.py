@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 
+import warnings
+
 import h5py
 import numpy as np
 import pytest
 import scipp as sc
+import scippnexus as snx
 from ess.bifrost.io.nexus import load_bifrost_analyzer_for_detector
 from ess.reduce.nexus.types import NeXusComponentLocationSpec, SampleRun
+from scipp.testing import assert_identical
 from scippnexus import NXdetector
 
 from ess.livedata.scripts.make_geometry_nexus import write_minimal_geometry
@@ -151,6 +155,83 @@ def test_pixel_shape_is_kept_only_if_requested(
         det = f['entry/instrument/detector_0']
         assert ('pixel_shape' in det) is use_pixel_shape
         assert 'detector_number' in det
+
+
+@pytest.fixture
+def nexus_with_event_detector(tmp_path):
+    """A 3x2 pixel panel with events and ``axis`` attrs on its pixel offsets."""
+    path = tmp_path / 'input.nxs'
+    with h5py.File(path, 'w') as f:
+        entry = f.create_group('entry')
+        entry.attrs['NX_class'] = 'NXentry'
+        inst = entry.create_group('instrument')
+        inst.attrs['NX_class'] = 'NXinstrument'
+        det = inst.create_group('panel')
+        det.attrs['NX_class'] = 'NXdetector'
+        det.create_dataset('depends_on', data='.')
+        det.create_dataset(
+            'detector_number', data=np.arange(1, 7, dtype='int32').reshape(3, 2)
+        )
+        # As in ESS image detectors: 1-D offsets, ``axis`` naming the
+        # 1-based dimension of ``detector_number`` they run along.
+        for axis, (name, offset) in enumerate(
+            (('x_pixel_offset', [-0.1, 0.0, 0.1]), ('y_pixel_offset', [-0.1, 0.1])),
+            start=1,
+        ):
+            ds = det.create_dataset(name, data=offset)
+            ds.attrs['units'] = 'm'
+            ds.attrs['axis'] = np.int32(axis)
+        events = det.create_group('data')
+        events.attrs['NX_class'] = 'NXevent_data'
+        events.create_dataset('event_id', data=np.array([1, 4, 6], dtype='int32'))
+        events.create_dataset(
+            'event_time_offset', data=np.array([10, 20, 30], dtype='int32')
+        ).attrs['units'] = 'ns'
+        events.create_dataset(
+            'event_time_zero', data=np.array([100, 200], dtype='int64')
+        ).attrs['units'] = 'ns'
+        events.create_dataset('event_index', data=np.array([0, 2], dtype='int64'))
+    return path
+
+
+def test_event_detector_loads_as_nxdetector_with_named_dims(
+    nexus_with_event_detector, tmp_path
+):
+    output = tmp_path / 'output.nxs'
+    write_minimal_geometry(nexus_with_event_detector, output)
+
+    with warnings.catch_warnings():
+        # Fail on scippnexus's "Failed to load ... as NXdetector" fallback.
+        warnings.simplefilter('error')
+        events = snx.load(output, root='entry/instrument/panel')['data']
+
+    assert events.sizes == {'x_pixel_offset': 3, 'y_pixel_offset': 2}
+    assert events.bins.size().sum().value == 0
+    assert_identical(
+        events.coords['detector_number'],
+        sc.array(
+            dims=['x_pixel_offset', 'y_pixel_offset'],
+            values=np.arange(1, 7, dtype='int32').reshape(3, 2),
+            unit=None,
+        ),
+    )
+
+
+def test_event_data_is_trimmed_to_empty_placeholder(
+    nexus_with_event_detector, tmp_path
+):
+    output = tmp_path / 'output.nxs'
+    write_minimal_geometry(nexus_with_event_detector, output)
+
+    with h5py.File(output, 'r') as f:
+        events = f['entry/instrument/panel/data']
+        assert events.attrs['NX_class'] == 'NXevent_data'
+        assert {name: ds.shape for name, ds in events.items()} == dict.fromkeys(
+            ('event_id', 'event_time_offset', 'event_time_zero', 'event_index'),
+            (0,),
+        )
+        assert events['event_time_offset'].dtype == np.int32
+        assert events['event_time_zero'].attrs['units'] == 'ns'
 
 
 @pytest.fixture

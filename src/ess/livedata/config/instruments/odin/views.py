@@ -9,6 +9,18 @@ in specs.py.
 
 import scipp as sc
 
+#: The downsampled grid inherits its dim names from ``detector_number`` in the
+#: geometry artifact. Where the artifact loads as NXdetector, scippnexus names
+#: the dims after the pixel offsets' ``axis`` attributes. Artifacts that do not
+#: load as NXdetector, and the grid built without a geometry file, have
+#: positional names.
+_IMAGE_DIMS = {
+    'x_pixel_offset': 'x',
+    'y_pixel_offset': 'y',
+    'dim_0': 'x',
+    'dim_1': 'y',
+}
+
 
 def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     """Name the detector image dimensions, without reshaping.
@@ -19,10 +31,11 @@ def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     full-resolution grid is never materialized. The array already has the target
     shape here, so there is nothing left to fold or reduce.
 
-    The geometry file has generic dim_0/dim_1 names, so we rename to x/y. The
-    downsampled grid has dims ``(dim_1, dim_0)``, so the image is ``(y, x)``: ``y``
-    is NeXus y and runs up, ``x`` is NeXus x and runs right. NeXus x points left
-    when looking downstream, so the panel is shown looking upstream, into the beam.
+    The downsampled grid has dims ``(y_pixel_offset, x_pixel_offset)``, or
+    ``(dim_1, dim_0)`` depending on the geometry artifact (see ``_IMAGE_DIMS``),
+    so the image is ``(y, x)``: ``y`` is NeXus y and runs up, ``x`` is NeXus x
+    and runs right. NeXus x points left when looking downstream, so the panel is
+    shown looking upstream, into the beam.
 
     The view is deliberately not reversed (no ``reverse`` in ``specs.py``) until
     the ODIN team confirms the orientation they want. Other instruments number
@@ -34,4 +47,6 @@ def name_image_dims(da: sc.DataArray, source_name: str) -> sc.DataArray:
     camera mounted rotated about the beam, or optics that flip the image; the
     geometry file cannot tell these apart.
     """
-    return da.rename_dims({'dim_0': 'x', 'dim_1': 'y'})
+    return da.rename_dims(
+        {old: new for old, new in _IMAGE_DIMS.items() if old in da.dims}
+    )
