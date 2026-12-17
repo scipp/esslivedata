@@ -14,12 +14,14 @@ import uuid
 
 import pytest
 import scipp as sc
+from streaming_data_types import eventdata_ev44
 
 from ess.livedata.config import instrument_registry, workflow_spec
 from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.job_manager import JobAction, JobCommand
 from ess.livedata.core.message import StreamKind
+from ess.livedata.kafka.message_adapter import FakeKafkaMessage
 from ess.livedata.services.monitor_data import make_monitor_service_builder
 from tests.helpers.livedata_app import LivedataApp
 
@@ -159,3 +161,46 @@ def test_toa_histogram_spans_the_source_period_of_the_timing_stream() -> None:
     )
     edges = cumulative.coords['time_of_arrival'].to(unit='ms')
     assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))
+
+
+def test_pixellated_monitor_publishes_image_alongside_histogram() -> None:
+    instrument = 'nmx'
+    app = make_monitor_app(instrument)
+    workflows = instrument_registry[instrument].workflow_factory
+    for name in ('monitor_histogram', 'monitor_image'):
+        (workflow_id,) = (wid for wid in workflows if wid.name == name)
+        app.publish_config_message(
+            workflow_spec.WorkflowConfig(
+                identifier=workflow_id, job_id=_job_id('monitor2')
+            )
+        )
+    app.service.step()
+
+    # Pixel (x, y) has id 1 + x + 32 * y
+    pixel_id = [1 + 3 + 32 * 1] * 5 + [32 * 32] * 2
+    app.consumer.add_message(
+        FakeKafkaMessage(
+            value=eventdata_ev44.serialise_ev44(
+                source_name='monitor2',
+                message_id=0,
+                reference_time=[1_000_000_000],
+                reference_time_index=0,
+                time_of_flight=[10_000_000] * len(pixel_id),
+                pixel_id=pixel_id,
+            ),
+            topic=app.monitor_topic,
+            timestamp=1_000,
+        )
+    )
+    app.service.step()
+
+    outputs = {}
+    for msg in _data_messages(app.sink):
+        key = json.loads(msg.stream.name)
+        outputs[key['workflow_id']['name'], key['output_name']] = msg.value
+    image = outputs['monitor_image', 'current']
+    expected = sc.zeros(sizes={'y': 32, 'x': 32}, unit='counts', dtype=image.dtype)
+    expected['y', 1]['x', 3].value = 5
+    expected['y', 31]['x', 31].value = 2
+    assert sc.identical(image.data, expected)
+    assert outputs['monitor_histogram', 'current'].sum().value == len(pixel_id)
