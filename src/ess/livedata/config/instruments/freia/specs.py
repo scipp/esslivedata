@@ -22,6 +22,7 @@ from ess.livedata.workflows.monitor_workflow_specs import (
     register_monitor_workflow_specs,
 )
 
+from .._ess import add_cbm_image_view
 from .streams_parsed import PARSED_STREAMS
 from .views import get_multiblade_view, get_spectrum_view
 
@@ -51,6 +52,9 @@ register_monitor_workflow_specs(
     instrument.monitors,
     params=TOAOnlyMonitorDataParams,
 )
+
+# The monitors publishing events; monitor_1..3 publish histograms.
+add_cbm_image_view(instrument, ['monitor_4', 'monitor_5', 'monitor_6'])
 
 instrument.add_logical_view(
     name='freia_multiblade_detector_view',

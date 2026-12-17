@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import scipp as sc
+
 from ess.livedata import StreamKind
 from ess.livedata.config.streams import stream_kind_to_topic
+from ess.livedata.config.workflow_spec import MONITORS
 from ess.livedata.kafka import InputStreamKey, StreamLUT, StreamMapping
 
 if TYPE_CHECKING:
@@ -30,6 +33,30 @@ GENERIC_CBM_DESCRIPTION_NOTE: str = (
     "monitor as far as cbm9. The wide range absorbs upstream off-by-one "
     "indexing until the actual monitor configuration is known."
 )
+
+
+def add_cbm_image_view(instrument: Instrument, monitor_names: list[str]) -> None:
+    """Add an image view for 32x32 pixellated beam monitors.
+
+    The event ids follow the readout's 2-D beam monitor numbering, 1 + x + 32 * y.
+    The run files carry no ``detector_number`` or pixel offsets for these
+    monitors, so the orientation of the image is unconfirmed.
+    """
+    detector_number = sc.arange('detector_number', 1, 32 * 32 + 1, unit=None).fold(
+        dim='detector_number', sizes={'y': 32, 'x': 32}
+    )
+    for name in monitor_names:
+        instrument.configure_pixellated_monitor(name, detector_number=detector_number)
+    instrument.add_logical_view(
+        name='monitor_image',
+        title='Beam monitor: image',
+        description='Event counts per pixel of the pixellated beam monitor.',
+        source_names=monitor_names,
+        group=MONITORS,
+        output_ndim=2,
+        # The monitor_data service does not consume ROI requests.
+        roi_support=False,
+    )
 
 
 def _make_cbm_monitors(
