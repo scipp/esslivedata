@@ -4,6 +4,8 @@
 NMX instrument spec registration.
 """
 
+import scipp as sc
+
 from ess.livedata.config import (
     Instrument,
     filter_authorized_streams,
@@ -11,6 +13,7 @@ from ess.livedata.config import (
     name_streams,
 )
 from ess.livedata.config.device_contract import DETECTOR_VIEW_DEVICES
+from ess.livedata.config.workflow_spec import MONITORS
 from ess.livedata.workflows.monitor_workflow_specs import (
     TOAOnlyMonitorDataParams,
     register_monitor_workflow_specs,
@@ -46,6 +49,26 @@ instrument_registry.register(instrument)
 # TOA-only: wavelength mode needs flight paths, and NMX has no geometry file.
 register_monitor_workflow_specs(
     instrument, ['monitor1', 'monitor2'], params=TOAOnlyMonitorDataParams
+)
+
+# monitor2 is pixellated, 32x32. The event ids follow the readout's 2-D beam
+# monitor numbering, 1 + x + 32 * y. The run files carry no detector_number or
+# pixel offsets for it, so the orientation of the image is unconfirmed.
+instrument.configure_pixellated_monitor(
+    'monitor2',
+    detector_number=sc.arange('detector_number', 1, 32 * 32 + 1, unit=None).fold(
+        dim='detector_number', sizes={'y': 32, 'x': 32}
+    ),
+)
+instrument.add_logical_view(
+    name='monitor_image',
+    title='Beam monitor: image',
+    description='Event counts per pixel of the pixellated beam monitor.',
+    source_names=['monitor2'],
+    group=MONITORS,
+    output_ndim=2,
+    # The monitor_data service does not consume ROI requests.
+    roi_support=False,
 )
 
 for _panel in detector_names:
