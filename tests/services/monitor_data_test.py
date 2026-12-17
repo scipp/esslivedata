@@ -162,15 +162,25 @@ def test_toa_histogram_spans_the_source_period_of_the_timing_stream() -> None:
     assert sc.allclose(edges[-1], sc.scalar(1000.0, unit='ms'))
 
 
-def test_pixellated_monitor_publishes_image_alongside_histogram() -> None:
-    instrument = 'nmx'
+@pytest.mark.parametrize(
+    ('instrument', 'monitor', 'kafka_source'),
+    [
+        ('nmx', 'monitor2', 'monitor2'),
+        ('freia', 'monitor_4', 'monitor4'),
+        ('freia', 'monitor_5', 'monitor5'),
+        ('freia', 'monitor_6', 'monitor6'),
+    ],
+)
+def test_pixellated_monitor_publishes_image_alongside_histogram(
+    instrument: str, monitor: str, kafka_source: str
+) -> None:
     app = make_monitor_app(instrument)
     workflows = instrument_registry[instrument].workflow_factory
     for name in ('monitor_histogram', 'monitor_image'):
         (workflow_id,) = (wid for wid in workflows if wid.name == name)
         app.publish_config_message(
             workflow_spec.WorkflowConfig(
-                identifier=workflow_id, job_id=_job_id('monitor2')
+                identifier=workflow_id, job_id=_job_id(monitor)
             )
         )
     app.service.step()
@@ -181,7 +191,7 @@ def test_pixellated_monitor_publishes_image_alongside_histogram() -> None:
         topic=app.monitor_topic,
         time=1,
         data=eventdata_ev44.serialise_ev44(
-            source_name='monitor2',
+            source_name=kafka_source,
             message_id=0,
             reference_time=[1_000_000_000],
             reference_time_index=0,
