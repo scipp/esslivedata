@@ -438,10 +438,6 @@ class TestLogicalProjector:
         assert weights.sizes == {'x': 4}
         np.testing.assert_allclose(weights.values, 4 * 2.0)
 
-    def test_depth_dims_must_be_reduction_dims(self):
-        with pytest.raises(ValueError, match='not reduction dims'):
-            LogicalProjector(transform=None, reduction_dim='y', depth_dims=('x',))
-
     def test_reverse_dims_rejects_dim_with_coord(self):
         empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
 

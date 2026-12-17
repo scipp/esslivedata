@@ -3755,6 +3755,13 @@ class TestRateNormalizationIntegration:
         np.testing.assert_allclose(
             image.dimension_values(2, flat=False), [[1.0, 2.0], [3.0, 4.0]]
         )
+        assert image.vdims[0].unit == 'counts/mm²/s'
+
+    def test_image_plotter_labels_counts_per_area(self, counts_2d, data_key):
+        per_area = counts_2d / sc.scalar(2.0, unit='mm**2')
+        plotter = plots.ImagePlotter.from_params(PlotParams2d())
+        plotter.compute({'primary': {data_key: per_area}})
+        assert single_layer(plotter).vdims[0].unit == 'counts/mm²'
 
     def test_window_aggregated_counts_become_a_rate(self, data_key):
         """Windowed counts normalize by the window the extractor stamped.
@@ -4141,6 +4148,21 @@ class TestSpectralUnitNormalization:
         element = single_layer(plotter)
         np.testing.assert_allclose(element.dimension_values(2), 1.5)
         assert element.vdims[0].unit == 'counts/µs/s'
+
+    def test_image_weighted_by_area_combines_with_rate(self, data_key):
+        image = sc.DataArray(
+            sc.full(sizes={'y': 2, 'x': 3}, value=12.0, unit='counts/mm**2'),
+            coords={**_spectral_range(0.0, 4.0, 'us'), **_make_time_coords(2.0)},
+        )
+        plotter = plots.ImagePlotter.from_params(
+            _per_spectral_unit_params(PlotParams2d, per_second=True)
+        )
+
+        plotter.compute({PRIMARY: {data_key: image}})
+
+        element = single_layer(plotter)
+        np.testing.assert_allclose(element.dimension_values(2), 1.5)
+        assert element.vdims[0].unit == 'counts/µs/mm²/s'
 
     def test_overlay_combines_bin_widths_with_pixel_and_rate(self, data_key):
         spectra = sc.DataArray(

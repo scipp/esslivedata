@@ -20,7 +20,6 @@ from .types import (
     AccumulatedHistogram,
     AccumulationMode,
     HistogramSlice,
-    PixelArea,
     PixelWeights,
     ROICountsInRange,
     ROIDetectorSize,
@@ -306,7 +305,6 @@ def roi_spectra(
 
 def roi_detector_size(
     weights: PixelWeights,
-    pixel_area: PixelArea,
     rectangle_bounds: ROIRectangleBounds,
     polygon_masks: ROIPolygonMasks,
 ) -> ROIDetectorSize:
@@ -315,16 +313,15 @@ def roi_detector_size(
 
     Sums the pixel weights over each ROI, with the same image-pixel selection as
     the ROI spectra. Image pixels without detector pixels contribute nothing.
-    The weights are areas for views with a ``pixel_area``, else detector pixel
-    counts. For geometric projections the counts are averaged over the
-    position-noise replicas, so they need not be integers.
+    Weights with an area unit give the area, named ``detector_area``;
+    dimensionless weights count detector pixels, named ``detector_pixels``. For
+    geometric projections the counts are averaged over the position-noise
+    replicas, so they need not be integers.
 
     Parameters
     ----------
     weights:
         Weight of each image pixel, see :data:`PixelWeights`.
-    pixel_area:
-        Area of one detector pixel, None if the weights count detector pixels.
     rectangle_bounds:
         Precomputed bounds for rectangle ROIs.
     polygon_masks:
@@ -336,8 +333,17 @@ def roi_detector_size(
         Size per ROI with dims (roi,), as float64, named ``detector_area`` (in
         mm²) or ``detector_pixels``: the coord it becomes on the ROI outputs.
     """
+    if weights.unit == 'dimensionless':
+        name = DETECTOR_PIXELS_COORD
+    elif weights.unit == 'mm**2':
+        name = DETECTOR_AREA_COORD
+    else:
+        raise ValueError(
+            f"Pixel weights must count detector pixels or be areas in mm², "
+            f"got unit {weights.unit}."
+        )
     size = _sum_over_rois(weights.to(dtype='float64'), rectangle_bounds, polygon_masks)
-    size.name = DETECTOR_PIXELS_COORD if pixel_area is None else DETECTOR_AREA_COORD
+    size.name = name
     return ROIDetectorSize(size)
 
 

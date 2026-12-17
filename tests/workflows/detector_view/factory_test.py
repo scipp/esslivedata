@@ -164,3 +164,23 @@ def test_logical_view_weighting_by_area_requires_a_pixel_area_per_source() -> No
     )
     with pytest.raises(ValueError, match='has no pixel size'):
         factory.make_workflow('detector', params=make_detector_view_params()())
+
+
+@pytest.mark.parametrize(
+    'view_config',
+    [
+        GeometricViewConfig(projection_type='xy_plane', resolution={'x': 4, 'y': 4}),
+        LogicalViewConfig(pixel_area=lambda _: sc.scalar(1.0, unit='mm**2')),
+    ],
+    ids=['geometric', 'logical-per-area'],
+)
+def test_weighted_view_rejects_params_without_pixel_weighting(
+    view_config: GeometricViewConfig | LogicalViewConfig,
+) -> None:
+    factory = DetectorViewFactory(
+        data_source=DetectorNumberSource(make_fake_detector_number(4, 4)),
+        view_config=view_config,
+    )
+    params = make_detector_view_params(pixel_weighting=False)()
+    with pytest.raises(TypeError, match='pixel weighting'):
+        factory.make_workflow('detector', params=params)

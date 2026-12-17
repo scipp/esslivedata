@@ -363,6 +363,20 @@ def _fit_y_to_window(
     return fitted
 
 
+_READABLE_UNITS = {
+    sc.Unit('counts/mm**2'): 'counts/mm²',
+    sc.Unit('counts/mm**2/s'): 'counts/mm²/s',
+}
+
+
+def _unit_label(unit: sc.Unit) -> str:
+    """Label of ``unit``, readable for the units of images weighted by area.
+
+    scipp prints counts/mm²/s in SI base form, as ``Mcounts*m^-2*s^-1``.
+    """
+    return _READABLE_UNITS.get(unit, str(unit))
+
+
 def _normalize_to_rate(da: sc.DataArray) -> sc.DataArray:
     """Normalize data to rate (per second) using start_time/end_time coords.
 
@@ -1100,7 +1114,7 @@ class Plotter:
             divisors.append('mm²')
         if self._normalize_per_spectral_unit:
             divisors.append(str(_spectral_unit(da)))
-        numerator, slash, denominator = str(da.unit).partition('/')
+        numerator, slash, denominator = _unit_label(da.unit).partition('/')
         return '/'.join([numerator, *divisors]) + slash + denominator
 
     def _normalize(

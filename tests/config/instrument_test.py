@@ -1152,3 +1152,19 @@ class TestPixelSize:
 
         with pytest.raises(ValueError, match='mixes sources'):
             self.add_view(instrument, ['det', 'other'])
+
+    @pytest.mark.parametrize(
+        'reduction_dim', [None, 'y', ['x', 'y']], ids=['none', 'other', 'list']
+    )
+    def test_view_with_depth_dims_outside_its_reduction_dims_is_rejected(
+        self, instrument: Instrument, reduction_dim: str | list[str] | None
+    ) -> None:
+        with pytest.raises(ValueError, match='not among its reduction dims'):
+            instrument.add_logical_view(
+                name='view',
+                title='View',
+                description='',
+                source_names=['det'],
+                reduction_dim=reduction_dim,
+                depth_dims=('panel',),
+            )

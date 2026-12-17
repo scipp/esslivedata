@@ -77,7 +77,7 @@ def extract_roi_spectra(
 
     bounds = precompute_roi_rectangle_bounds(screen_metadata, rect_req)
     masks = precompute_roi_polygon_masks(screen_metadata, poly_req)
-    pixels = roi_detector_size(make_weights(histogram), None, bounds, masks)
+    pixels = roi_detector_size(make_weights(histogram), bounds, masks)
     return roi_spectra(histogram, pixels, bounds, masks)
 
 
@@ -488,7 +488,7 @@ class TestROICounts:
         bounds, masks = self.make_bounds_and_masks(metadata)
         weights = make_weights(histogram, value=2.0)  # two per image pixel
 
-        pixels = roi_detector_size(weights, None, bounds, masks)
+        pixels = roi_detector_size(weights, bounds, masks)
         spectra = roi_spectra(histogram, pixels, bounds, masks)
         counts = roi_counts_in_range(spectra, None)
 
@@ -507,7 +507,7 @@ class TestROICounts:
         weights = make_weights(histogram, value=4.0)
         weights.unit = 'mm**2'
 
-        area = roi_detector_size(weights, sc.scalar(4.0, unit='mm**2'), bounds, masks)
+        area = roi_detector_size(weights, bounds, masks)
         spectra = roi_spectra(histogram, area, bounds, masks)
         counts = roi_counts_in_range(spectra, None)
 
@@ -518,6 +518,16 @@ class TestROICounts:
         assert sc.identical(spectra.coords['detector_area'], area.data)
         assert sc.identical(counts.coords['detector_area'], area.data)
         assert 'detector_pixels' not in counts.coords
+
+    def test_detector_size_rejects_weights_neither_counts_nor_area(self):
+        metadata = make_screen_metadata_from_edges()
+        histogram = make_uniform_histogram(value=2)
+        bounds, masks = self.make_bounds_and_masks(metadata)
+        weights = make_weights(histogram)
+        weights.unit = 'm'
+
+        with pytest.raises(ValueError, match='got unit m'):
+            roi_detector_size(weights, bounds, masks)
 
     def test_counts_per_detector_pixel_match_pixel_weighted_image_across_gaps(self):
         metadata = make_screen_metadata_from_edges()
@@ -532,7 +542,7 @@ class TestROICounts:
         histogram.values *= weights.values.astype(int)[:, :, np.newaxis]
         weighted_image = histogram.sum('tof') / weights
 
-        pixels = roi_detector_size(weights, None, bounds, masks)
+        pixels = roi_detector_size(weights, bounds, masks)
         counts = roi_counts_in_range(
             roi_spectra(histogram, pixels, bounds, masks), None
         )
@@ -547,7 +557,7 @@ class TestROICounts:
         metadata = make_screen_metadata_from_edges()
         histogram = make_uniform_histogram()
         bounds, masks = self.make_bounds_and_masks(metadata)
-        pixels = roi_detector_size(make_weights(histogram), None, bounds, masks)
+        pixels = roi_detector_size(make_weights(histogram), bounds, masks)
         spectra = roi_spectra(histogram, pixels, bounds, masks)
 
         # tof bins are 10000 ns wide; keep the first two
@@ -567,7 +577,7 @@ class TestROICounts:
         histogram = make_uniform_histogram()
         bounds, masks = ROIRectangleBounds({}), ROIPolygonMasks({})
 
-        pixels = roi_detector_size(make_weights(histogram), None, bounds, masks)
+        pixels = roi_detector_size(make_weights(histogram), bounds, masks)
         counts = roi_counts_in_range(
             roi_spectra(histogram, pixels, bounds, masks), None
         )
@@ -591,7 +601,7 @@ class TestROICounts:
         )
         masks = ROIPolygonMasks({})
 
-        pixels = roi_detector_size(make_weights(histogram), None, bounds, masks)
+        pixels = roi_detector_size(make_weights(histogram), bounds, masks)
 
         assert pixels.values.tolist() == [0]
 
@@ -599,7 +609,7 @@ class TestROICounts:
         metadata = make_screen_metadata_from_edges()
         histogram = make_uniform_histogram()
         bounds, masks = self.make_bounds_and_masks(metadata)
-        pixels = roi_detector_size(make_weights(histogram), None, bounds, masks)
+        pixels = roi_detector_size(make_weights(histogram), bounds, masks)
         other_rois = ROIDetectorSize(pixels.assign_coords(roi=pixels.coords['roi'] + 1))
 
         with pytest.raises(ValueError, match='disagree on the ROIs'):
@@ -658,7 +668,7 @@ class TestDetectorPixelsOnGeometricProjection:
             ROIRectangleRequest(RectangleROI.to_concatenated_data_array(rectangles)),
         )
         weights = PixelWeights(projector.compute_weights())
-        return roi_detector_size(weights, None, bounds, ROIPolygonMasks({}))
+        return roi_detector_size(weights, bounds, ROIPolygonMasks({}))
 
     def test_full_image_counts_detector_pixels_on_the_image(self, projector):
         pixels = self.count(projector, (0.0, 6.0))

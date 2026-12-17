@@ -135,7 +135,10 @@ instrument.add_logical_view(
 instrument.add_logical_view(
     name='panel_counts',
     title='Panel Counts',
-    description=f"Total counts in each of the {BANK_SIZES['panel']} panels of a bank.",
+    description=(
+        f"Counts in each of the {BANK_SIZES['panel']} panels of a bank: per mm² of "
+        "panel with pixel weighting, else the total."
+    ),
     source_names=detector_names,
     reduction_dim=['y', 'x'],
     output_ndim=1,

@@ -6,12 +6,19 @@ The areas are those of the grid the detector views receive, so for detectors
 downsampled at ingest they cover a block of readout pixels.
 """
 
+import uuid
+
 import numpy as np
 import pytest
 import scipp as sc
+from ess.reduce.nexus.types import SourcePulsePattern
 
 from ess.livedata.config.instrument import Instrument, instrument_registry
 from ess.livedata.config.instruments import get_config
+from ess.livedata.config.source_pulses import source_pulse_coords
+from ess.livedata.config.workflow_spec import JobId, WorkflowConfig
+from ess.livedata.core.timestamp import Timestamp
+from tests.workflows.detector_view.utils import ROI_CONTEXT_DEFAULTS, ROI_CONTEXT_KEYS
 
 #: Area in mm² of one pixel of the grid each detector is ingested at.
 EXPECTED_AREA_MM2 = {
@@ -68,27 +75,41 @@ def test_views_weight_by_area_exactly_when_their_detectors_have_a_size(
 def test_beer_bank_view_weights_by_the_area_of_the_bank_face() -> None:
     # The twelve panels are planes stacked along the beam. A bank-view image pixel
     # covers one 4x4 mm block of the face, not twelve.
-    from ess.livedata.workflows.detector_view.data_source import (
-        create_empty_detector,
-    )
-    from ess.livedata.workflows.detector_view.projectors import LogicalProjector
-
     instrument = _loaded('beer')
-    view = instrument.get_logical_view('bank_view')
-    config = view.view_config(pixel_area=instrument.get_pixel_area)
-    source = view.source_names[0]
-    projector = LogicalProjector(
-        transform=None
-        if config.transform is None
-        else lambda da: config.transform(da, source),
-        reduction_dim=config.reduction_dim,
-        depth_dims=config.depth_dims,
+    source = 'beer_detector_s2'
+    factory = instrument.workflow_factory
+    workflow_id = next(wid for wid, spec in factory.items() if spec.name == 'bank_view')
+    # One event on every ingested pixel, so each image pixel sums one per panel.
+    grid = instrument.get_detector_number(source)
+    ids = grid.flatten(to='event').copy()
+    events = sc.DataArray(
+        sc.ones(sizes=ids.sizes, unit='counts'),
+        coords={
+            'detector_number': ids,
+            'event_time_offset': sc.zeros(sizes=ids.sizes, unit='ns'),
+        },
+    )
+    workflow = factory.create(
+        source_name=source,
+        config=WorkflowConfig(
+            identifier=workflow_id,
+            job_id=JobId(source_name=source, job_number=uuid.uuid4()),
+        ),
+        params=factory[workflow_id].params(),
+        context_keys=ROI_CONTEXT_KEYS,
     )
 
-    weights = projector.compute_weights(
-        create_empty_detector(instrument.get_detector_number(source)),
-        config.pixel_area(source),
+    workflow.accumulate(
+        {
+            source: events.group(grid.flatten(to='detector_number')).assign_coords(
+                source_pulse_coords(SourcePulsePattern())
+            ),
+            **ROI_CONTEXT_DEFAULTS,
+        },
+        start_time=Timestamp.from_ns(1000),
+        end_time=Timestamp.from_ns(2000),
     )
+    image = workflow.finalize()['cumulative']
 
-    assert weights.unit == 'mm**2'
-    np.testing.assert_allclose(weights.values, 16.0)
+    assert image.unit == 'counts/mm**2'
+    np.testing.assert_allclose(image.values, grid.sizes['panel'] / 16.0)

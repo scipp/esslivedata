@@ -102,25 +102,20 @@ class LogicalViewConfig:
     per_area: bool = False
 
     def view_config(
-        self, pixel_area: Callable[[str], sc.Variable | None] | None = None
+        self, pixel_area: Callable[[str], sc.Variable | None]
     ) -> ScilineLogicalViewConfig:
         """Return the detector-view workflow's configuration of this view.
 
         Parameters
         ----------
         pixel_area:
-            Area of one pixel per source, required for a view with
-            :attr:`per_area`; see :meth:`Instrument.get_pixel_area`.
+            Area of one pixel per source, used if the view has :attr:`per_area`;
+            see :meth:`Instrument.get_pixel_area`.
         """
         from ess.livedata.workflows.detector_view import (
             LogicalViewConfig as ScilineLogicalViewConfig,
         )
 
-        if self.per_area and pixel_area is None:
-            raise ValueError(
-                f"Logical view '{self.name}' weights by detector area, "
-                "so it needs the pixel area of its sources."
-            )
         return ScilineLogicalViewConfig(
             transform=self.transform,
             reduction_dim=self.reduction_dim,
@@ -811,7 +806,7 @@ class Instrument:
         spectrum_view: SpectrumViewSpec | None = None,
         params: type[pydantic.BaseModel] | None = None,
         device_outputs: dict[str, str] | None = None,
-        per_area: bool = False,
+        _per_area: bool = False,
     ) -> SpecHandle:
         """
         Register a detector-view spec, deriving its params and outputs models.
@@ -867,11 +862,11 @@ class Instrument:
             are the bank's devices; pass
             :data:`~ess.livedata.config.device_contract.COUNTS_TOTAL_DEVICE`
             alone for the total only.
-        per_area:
+        _per_area:
             Whether the ROI outputs carry the detector area (``detector_area``)
-            in place of the number of detector pixels (``detector_pixels``). Set
-            by :meth:`add_logical_view` for views weighting by area; geometric
-            projections always count detector pixels.
+            in place of the number of detector pixels (``detector_pixels``).
+            Private to :meth:`add_logical_view`, which sets it for views weighting
+            by area; geometric projections always count detector pixels.
 
         Returns
         -------
@@ -900,7 +895,7 @@ class Instrument:
                 output_ndim,
                 output_template=output_template,
                 roi_support=roi_support,
-                per_area=per_area,
+                per_area=_per_area,
                 spectrum_view=spectrum_view,
             ),
             device_outputs=device_outputs,
@@ -1002,6 +997,16 @@ class Instrument:
                 f"Logical view '{name}' reverses dims for unknown sources "
                 f"{sorted(unknown)}; its sources are {list(source_names)}."
             )
+        reduced = (
+            {reduction_dim}
+            if isinstance(reduction_dim, str)
+            else set(reduction_dim or ())
+        )
+        if unreduced := set(depth_dims) - reduced:
+            raise ValueError(
+                f"Logical view '{name}' has depth dims {sorted(unreduced)} that are "
+                f"not among its reduction dims {sorted(reduced)}."
+            )
         sized = [source for source in source_names if source in self._pixel_sizes]
         if sized and len(sized) != len(source_names):
             raise ValueError(
@@ -1030,7 +1035,7 @@ class Instrument:
                 pixel_weighting=per_area,
             ),
             device_outputs=device_outputs,
-            per_area=per_area,
+            _per_area=per_area,
         )
         self._logical_view_handles[name] = handle
         self._logical_views.append(

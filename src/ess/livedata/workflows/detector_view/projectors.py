@@ -230,7 +230,9 @@ class LogicalProjector:
     depth_dims:
         Reduction dims along which detector pixels lie one behind the other, as
         seen from the sample. :meth:`compute_weights` averages along them instead
-        of summing, so that pixels sharing one front face count once.
+        of summing, so that pixels sharing one front face count once. Must be a
+        subset of ``reduction_dim``, as validated by
+        :meth:`~ess.livedata.config.instrument.Instrument.add_logical_view`.
     """
 
     def __init__(
@@ -244,11 +246,6 @@ class LogicalProjector:
         self._transform = transform
         self._reduction_dim = reduction_dim
         self._reverse_dims = reverse_dims
-        if unreduced := set(depth_dims) - set(self._dims_to_reduce()):
-            raise ValueError(
-                f"Depth dims {sorted(unreduced)} are not reduction dims "
-                f"{self._dims_to_reduce()}; only reduced dims can be averaged."
-            )
         self._depth_dims = depth_dims
 
     def _dims_to_reduce(self) -> list[str]:

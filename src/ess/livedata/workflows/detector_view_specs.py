@@ -105,13 +105,17 @@ class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
         """Return the range filter for the active coordinate mode, if enabled."""
 
 
-class PixelWeightingFields(pydantic.BaseModel):
+class PixelWeightingFields(DetectorViewParamsBase):
     """Pixel weighting of the image, for views whose image pixels need it.
 
     Added by :func:`make_detector_view_params` to the params of geometric
     projections and of logical views weighting by area. Other logical views have
     the same number of detector pixels behind every image pixel, so weighting would
     only divide the image by a constant.
+
+    Deriving from :class:`DetectorViewParamsBase` places it right after that base
+    in the MRO of the composed model, so the config UI shows ``pixel_weighting``
+    right after ``coordinate_mode``.
     """
 
     pixel_weighting: models.PixelWeighting = pydantic.Field(
@@ -545,46 +549,35 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
     )
 
 
-class AreaWeightedDetectorViewOutputs(DetectorViewOutputs):
-    """Outputs for logical views weighting by detector area, with ROI support.
+def _with_area_coord(field: str) -> tuple[object, pydantic.fields.FieldInfo]:
+    """A per-ROI field of :class:`DetectorViewOutputs` with the ``detector_area``
+    coord in its template, keeping its type, title and description."""
+    info = DetectorViewOutputs.model_fields[field]
+    template = info.default_factory
+    return info.annotation, pydantic.fields.FieldInfo.merge_field_infos(
+        info, default_factory=functools.partial(template, per_area=True)
+    )
+
+
+AreaWeightedDetectorViewOutputs = pydantic.create_model(
+    'AreaWeightedDetectorViewOutputs',
+    __base__=DetectorViewOutputs,
+    __doc__="""Outputs for logical views weighting by detector area, with ROI support.
 
     The per-ROI outputs carry the ``detector_area`` coord in place of
     ``detector_pixels``. The dashboard offers its per-ROI normalization by which
     of the two the templates declare.
-    """
-
-    roi_spectra_cumulative: CumulativeOutput = pydantic.Field(
-        title='ROI spectra',
-        description=(
-            'Histogram for each active ROI region '
-            'accumulated since the start of the run.'
-        ),
-        default_factory=functools.partial(_make_roi_spectra_template, per_area=True),
-    )
-    roi_spectra_current: WindowOutput = pydantic.Field(
-        title='ROI spectra update',
-        description=(
-            'Histogram for each active ROI region '
-            'for the latest update interval only. Resets each update interval.'
-        ),
-        default_factory=functools.partial(_make_roi_spectra_template, per_area=True),
-    )
-    roi_counts_in_range_cumulative: CumulativeOutput = pydantic.Field(
-        title='Σ ROI',
-        description=(
-            'Counts summed over each ROI and over the range filter, '
-            'accumulated since the start of the run.'
-        ),
-        default_factory=functools.partial(_make_roi_scalars_template, per_area=True),
-    )
-    roi_counts_in_range_current: WindowOutput = pydantic.Field(
-        title='Σ ROI (update)',
-        description=(
-            'Counts summed over each ROI and over the range filter '
-            'for the latest update interval only. Resets each update interval.'
-        ),
-        default_factory=functools.partial(_make_roi_scalars_template, per_area=True),
-    )
+    """,
+    **{
+        field: _with_area_coord(field)
+        for field in (
+            'roi_spectra_cumulative',
+            'roi_spectra_current',
+            'roi_counts_in_range_cumulative',
+            'roi_counts_in_range_current',
+        )
+    },
+)
 
 
 def _make_spectrum_template(output_dims: list[str]) -> sc.DataArray:
@@ -734,7 +727,7 @@ def make_detector_view_params(
     model = base
     if pixel_weighting:
 
-        class DetectorViewWithPixelWeighting(PixelWeightingFields, model):  # type: ignore[valid-type,misc]
+        class DetectorViewWithPixelWeighting(model, PixelWeightingFields):  # type: ignore[valid-type,misc]
             pass
 
         model = DetectorViewWithPixelWeighting

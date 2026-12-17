@@ -163,14 +163,23 @@ class DetectorViewFactory:
         # Configure detector data source (EmptyDetector)
         self._data_source.configure_workflow(workflow, source_name)
 
+        config = self._get_config(source_name)
         # Only params of views whose image pixels need weighting offer it, see
         # make_detector_view_params.
+        weighted = isinstance(config, GeometricViewConfig) or (
+            config.pixel_area is not None
+        )
+        if weighted and not isinstance(params, PixelWeightingFields):
+            raise TypeError(
+                f"The view of {source_name} weights its image pixels, but its params "
+                f"{type(params).__name__} lack the pixel weighting option; build "
+                "them with make_detector_view_params."
+            )
         workflow[UsePixelWeighting] = (
             isinstance(params, PixelWeightingFields) and params.pixel_weighting.enabled
         )
 
         # Add projection based on config type
-        config = self._get_config(source_name)
         match config:
             case GeometricViewConfig():
                 add_geometric_projection(
