@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 """
-Helpers for setting up the stream mapping for the ESS instruments.
+Helpers shared by the ESS instruments, mostly for their stream mappings.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def add_cbm_image_view(instrument: Instrument, monitor_names: list[str]) -> None
     instrument.add_logical_view(
         name='monitor_image',
         title='Beam monitor: image',
-        description='Event counts per pixel of the pixellated beam monitor.',
+        description='Event counts per pixel of a pixellated beam monitor.',
         source_names=monitor_names,
         group=MONITORS,
         output_ndim=2,
