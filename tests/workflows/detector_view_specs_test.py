@@ -27,6 +27,7 @@ from ess.livedata.workflows.detector_view_specs import (
     DetectorViewOutputs,
     DetectorViewOutputsBase,
     DetectorViewParams,
+    PixelWeightingFields,
     SpectrumViewSpec,
     TOAOnlyDetectorViewParams,
     make_detector_view_params,
@@ -248,7 +249,19 @@ class TestDetectorViewCoordinateModeRestriction:
 
     def test_make_params_keeps_the_requested_base(self):
         params = make_detector_view_params(base=TOAOnlyDetectorViewParams)
+        assert issubclass(params, TOAOnlyDetectorViewParams)
+
+    def test_make_params_without_pixel_weighting_is_the_base(self):
+        params = make_detector_view_params(
+            base=TOAOnlyDetectorViewParams, pixel_weighting=False
+        )
         assert params is TOAOnlyDetectorViewParams
+        assert 'pixel_weighting' not in params.model_fields
+
+    def test_make_params_adds_pixel_weighting_by_default(self):
+        params = make_detector_view_params(base=TOAOnlyDetectorViewParams)
+        assert issubclass(params, PixelWeightingFields)
+        assert params().pixel_weighting.enabled
 
     def test_make_params_extends_the_requested_base_with_spectrum_params(self):
         class SpectrumParams(pydantic.BaseModel):

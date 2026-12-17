@@ -11,6 +11,7 @@ from ess.livedata.dashboard.extractors import (
     LatestValueExtractor,
     UpdateExtractor,
     WindowAggregatingExtractor,
+    is_event_count,
 )
 from ess.livedata.dashboard.plot_params import WindowAggregation
 from ess.livedata.dashboard.temporal_buffers import TemporalBuffer
@@ -389,6 +390,47 @@ class TestWindowAggregatingExtractor:
         assert sc.allclose(
             result.data, sc.array(dims=['x'], values=[4, 6], unit='counts')
         )
+
+    def test_auto_aggregation_with_counts_per_area_uses_nansum(self):
+        """Images of logical views weighted by area add up over time."""
+        extractor = WindowAggregatingExtractor(
+            window_duration_seconds=2.0,
+            aggregation=WindowAggregation.auto,
+            concat_dim='time',
+        )
+
+        data = sc.DataArray(
+            sc.array(
+                dims=['time', 'x'], values=[[1.0, 2.0], [3.0, 4.0]], unit='counts/mm**2'
+            ),
+            coords={
+                'time': sc.array(dims=['time'], values=[0.0, 1.0], unit='s'),
+                'x': sc.arange('x', 2, unit='m'),
+            },
+        )
+
+        result = extractor.extract(data)
+
+        assert sc.allclose(
+            result.data,
+            sc.array(dims=['x'], values=[4.0, 6.0], unit='counts/mm**2'),
+        )
+
+    @pytest.mark.parametrize(
+        ('unit', 'expected'),
+        [
+            ('counts', True),
+            ('counts/mm**2', True),
+            ('counts/m**2', True),
+            ('counts/s', False),
+            ('counts/mm', False),
+            ('mm**2', False),
+            ('dimensionless', False),
+            (None, False),
+        ],
+    )
+    def test_is_event_count(self, unit: str | None, expected: bool):
+        assert is_event_count(None if unit is None else sc.Unit(unit)) is expected
 
     def test_auto_aggregation_with_non_counts_uses_nanmean(self):
         """Test that auto aggregation uses nanmean for non-counts unit."""

@@ -42,7 +42,10 @@ def project_pixels(
         kept if the view does not reduce.
     """
     get_config(instrument)  # Registers the instrument
-    config = instrument_registry[instrument].get_logical_view(view).view_config()
+    registered = instrument_registry[instrument]
+    config = registered.get_logical_view(view).view_config(
+        pixel_area=registered.get_pixel_area
+    )
     names = [name for name in pixels.coords if name != 'detector_number']
     events = sc.DataArray(
         sc.ones(sizes=pixels.sizes, unit='counts'),

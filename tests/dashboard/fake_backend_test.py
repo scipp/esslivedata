@@ -37,6 +37,7 @@ from ess.livedata.dashboard.command_service import CommandService
 from ess.livedata.dashboard.fake_backend import (
     FakeBackend,
     FakeBackendTransport,
+    expand_per_roi,
     expand_template,
 )
 from ess.livedata.dashboard.roi_publisher import ROIPublisher
@@ -588,6 +589,23 @@ class TestROILoopback:
         session.start()  # a recommit, as restarting the workflow does
 
         assert session.results()['roi_spectra_cumulative'].sizes['roi'] == 1
+
+
+def test_per_roi_outputs_of_views_weighted_by_area_carry_detector_area() -> None:
+    from ess.livedata.workflows.detector_view_specs import (
+        AreaWeightedDetectorViewOutputs,
+    )
+
+    field = AreaWeightedDetectorViewOutputs.model_fields['roi_spectra_current']
+    data = expand_per_roi(
+        field.default_factory(), {0: 0.0, 2: 0.5}, update=1, timestamp_ns=0
+    )
+
+    assert 'detector_pixels' not in data.coords
+    area = data.coords['detector_area']
+    assert area.dims == ('roi',)
+    assert area.unit == 'mm**2'
+    assert (area.values > 0).all()
 
 
 class TestEmittedTimeCoords:

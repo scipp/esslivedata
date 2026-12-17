@@ -11,6 +11,20 @@ import scipp as sc
 
 from .plot_params import WindowAggregation
 
+_AREA = sc.Unit('m**2')
+
+
+def is_event_count(unit: sc.Unit | None) -> bool:
+    """Whether data in ``unit`` counts events, so that it adds up over time.
+
+    True for counts, and for counts per unit area, the unit of the images of
+    logical detector views weighted by area. False for rates, whose unit has a
+    time in the denominator.
+    """
+    return unit is not None and (
+        unit == 'counts' or (unit * _AREA).to_dict().get('powers') == {'counts': 1}
+    )
+
 
 def _extract_time_bounds_as_scalars(data: sc.DataArray) -> dict[str, sc.Variable]:
     """
@@ -251,7 +265,7 @@ class WindowAggregatingExtractor(UpdateExtractor):
             if self._aggregation == WindowAggregation.auto:
                 aggregation = (
                     WindowAggregation.nansum
-                    if windowed_data.unit == 'counts'
+                    if is_event_count(windowed_data.unit)
                     else WindowAggregation.nanmean
                 )
             else:

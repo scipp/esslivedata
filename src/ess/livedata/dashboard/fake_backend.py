@@ -37,7 +37,12 @@ import structlog
 
 from ..config.acknowledgement import AcknowledgementResponse, CommandAcknowledgement
 from ..config.instruments import get_config
-from ..config.roi_names import DETECTOR_PIXELS_COORD, get_roi_mapper, roi_stream_name
+from ..config.roi_names import (
+    DETECTOR_AREA_COORD,
+    DETECTOR_PIXELS_COORD,
+    get_roi_mapper,
+    roi_stream_name,
+)
 from ..config.spectral_coords import (
     SPECTRAL_RANGE_HIGH_COORD,
     SPECTRAL_RANGE_LOW_COORD,
@@ -245,12 +250,15 @@ def expand_per_roi(
         **_template_coords(template, [len(variants), *trailing]),
         'roi': sc.array(dims=['roi'], values=list(variants), dtype='int32'),
     }
-    if DETECTOR_PIXELS_COORD in template.coords:
-        # Fixed per ROI geometry, like the real count, so it stays constant
-        # across updates while the ROI is unchanged.
-        coords[DETECTOR_PIXELS_COORD] = sc.array(
-            dims=['roi'], values=[10.0 + 90.0 * v for v in variants.values()]
-        )
+    for size_coord in (DETECTOR_PIXELS_COORD, DETECTOR_AREA_COORD):
+        if (size := template.coords.get(size_coord)) is not None:
+            # Fixed per ROI geometry, like the real size, so it stays constant
+            # across updates while the ROI is unchanged.
+            coords[size_coord] = sc.array(
+                dims=['roi'],
+                values=[10.0 + 90.0 * v for v in variants.values()],
+                unit=size.unit,
+            )
     if (time := template.coords.get('time')) is not None and time.ndim == 0:
         coords['time'] = sc.scalar(timestamp_ns, unit=time.unit, dtype=time.dtype)
     data = sc.array(dims=template.dims, values=values, unit=template.unit)

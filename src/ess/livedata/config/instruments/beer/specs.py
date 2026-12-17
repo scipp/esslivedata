@@ -4,6 +4,8 @@
 BEER instrument spec registration.
 """
 
+import scipp as sc
+
 from ess.livedata.config import (
     Instrument,
     SourceMetadata,
@@ -81,11 +83,19 @@ register_monitor_workflow_specs(
     instrument, monitor_names, params=TOAOnlyMonitorDataParams
 )
 
+#: Side length of the bank's pixels, in mm (CODA file x/y_pixel_size).
+_PIXEL_MM = 1
+
 for _bank in detector_names:
     instrument.configure_detector_downsampling(_bank, resolution=INGEST_RESOLUTION)
+    instrument.configure_pixel_size(
+        _bank,
+        x=sc.scalar(float(_PIXEL_MM), unit='mm'),
+        y=sc.scalar(float(_PIXEL_MM), unit='mm'),
+    )
 
-#: Pixel size of the ingested grid, in mm; the bank's pixels are 1 mm.
-_INGEST_PIXEL_MM = BANK_SIZES['x'] // INGEST_RESOLUTION['x']
+#: Pixel size of the ingested grid, in mm.
+_INGEST_PIXEL_MM = _PIXEL_MM * BANK_SIZES['x'] // INGEST_RESOLUTION['x']
 
 # The whole-bank image, rather than the per-panel breakdown, carries each bank's
 # NICOS devices.
@@ -98,6 +108,9 @@ instrument.add_logical_view(
     ),
     source_names=detector_names,
     reduction_dim='panel',
+    # The panels are detection planes stacked along the beam: weight by the
+    # area of the bank's face, not of all twelve planes.
+    depth_dims=('panel',),
     # The NeXus baseline numbers y from the top of the bank.
     reverse=('y',),
     device_outputs=DETECTOR_VIEW_DEVICES,

@@ -14,6 +14,7 @@ and should only be imported by backend services.
 from __future__ import annotations
 
 import abc
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, Literal
@@ -23,7 +24,7 @@ import scipp as sc
 
 from .. import parameter_models
 from ..config import models
-from ..config.roi_names import DETECTOR_PIXELS_COORD
+from ..config.roi_names import DETECTOR_AREA_COORD, DETECTOR_PIXELS_COORD
 from ..config.spectral_coords import (
     spectral_edges_template_coords,
     spectral_range_template_coords,
@@ -94,23 +95,6 @@ class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
         description="Select coordinate system for detector view.",
         default_factory=CoordinateModeSettings,
     )
-    pixel_weighting: models.PixelWeighting = pydantic.Field(
-        title="Pixel Weighting",
-        description=(
-            "Divide each image pixel by the number of detector pixels that map to "
-            "it, so that the image shows counts per detector pixel. In geometric "
-            "projections (xy-plane, cylinder) this number varies across the image "
-            "and is averaged over the position noise, so it can be fractional at "
-            "module edges. Without weighting, the image shows pixel density as "
-            "well as count rate. Image pixels that no detector pixel maps to, such "
-            "as gaps between detector modules, have no value (NaN). In logical "
-            "views every image pixel has the same number of detector pixels, so "
-            "weighting has no effect or divides the whole image by a constant. ROI "
-            "outputs stay summed counts. To show them per detector pixel, use "
-            "'Per Detector Pixel' in the plot settings."
-        ),
-        default_factory=models.PixelWeighting,
-    )
 
     @abc.abstractmethod
     def get_active_edges(self) -> sc.Variable:
@@ -119,6 +103,35 @@ class DetectorViewParamsBase(pydantic.BaseModel, abc.ABC):
     @abc.abstractmethod
     def get_active_range(self) -> tuple[sc.Variable, sc.Variable] | None:
         """Return the range filter for the active coordinate mode, if enabled."""
+
+
+class PixelWeightingFields(pydantic.BaseModel):
+    """Pixel weighting of the image, for views whose image pixels need it.
+
+    Added by :func:`make_detector_view_params` to the params of geometric
+    projections and of logical views weighting by area. Other logical views have
+    the same number of detector pixels behind every image pixel, so weighting would
+    only divide the image by a constant.
+    """
+
+    pixel_weighting: models.PixelWeighting = pydantic.Field(
+        title="Pixel Weighting",
+        description=(
+            "Divide each image pixel by its weight. In geometric projections "
+            "(xy-plane, cylinder) the weight is the number of detector pixels that "
+            "map to the image pixel, averaged over the position noise, so the image "
+            "shows the mean counts per detector pixel. This number varies across "
+            "the image and can be fractional at module edges; without weighting, "
+            "the image shows pixel density as well as count rate. In logical views "
+            "of detectors with a known pixel size the weight is the total area of "
+            "the detector pixels behind the image pixel, so the image shows "
+            "counts/mm². Image pixels that no detector pixel maps to, such as gaps "
+            "between detector modules, have no value (NaN). ROI outputs stay "
+            "summed counts. To show them per detector pixel or per unit area, use "
+            "'Per Detector Pixel' or 'Per Unit Area' in the plot settings."
+        ),
+        default_factory=models.PixelWeighting,
+    )
 
 
 class TOAHistogramFields(pydantic.BaseModel):
@@ -268,35 +281,50 @@ def _make_0d_template() -> sc.DataArray:
     return _make_nd_template(0)
 
 
-def _make_roi_coords() -> dict[str, sc.Variable]:
-    """Create the empty coords shared by all per-ROI outputs."""
+def _make_roi_coords(*, per_area: bool) -> dict[str, sc.Variable]:
+    """Create the empty coords shared by all per-ROI outputs.
+
+    The ROI size is the ``detector_area`` coord for views weighting by area, else
+    the ``detector_pixels`` coord.
+    """
+    size_coord, unit = (
+        (DETECTOR_AREA_COORD, 'mm**2')
+        if per_area
+        else (DETECTOR_PIXELS_COORD, 'dimensionless')
+    )
     return {
         'roi': sc.array(dims=['roi'], values=[], unit=None, dtype='int32'),
-        DETECTOR_PIXELS_COORD: sc.array(dims=['roi'], values=[], dtype='float64'),
+        size_coord: sc.array(dims=['roi'], values=[], unit=unit, dtype='float64'),
     }
 
 
-def _make_roi_scalars_template() -> sc.DataArray:
+def _make_roi_scalars_template(*, per_area: bool = False) -> sc.DataArray:
     """Create an empty template for one scalar per ROI."""
     return sc.DataArray(
         sc.zeros(dims=['roi'], shape=[0], unit='counts'),
-        coords={**_make_roi_coords(), **spectral_range_template_coords()},
+        coords={
+            **_make_roi_coords(per_area=per_area),
+            **spectral_range_template_coords(),
+        },
     )
 
 
-def _make_roi_spectra_template() -> sc.DataArray:
+def _make_roi_spectra_template(*, per_area: bool = False) -> sc.DataArray:
     """Create an empty template for stacked per-ROI spectra."""
     return sc.DataArray(
         sc.zeros(dims=['roi', 'time_of_arrival'], shape=[0, 0], unit='counts'),
-        coords={**_make_roi_coords(), **spectral_edges_template_coords()},
+        coords={
+            **_make_roi_coords(per_area=per_area),
+            **spectral_edges_template_coords(),
+        },
     )
 
 
-_DETECTOR_PIXELS_NOTE = (
-    ' Each ROI carries its number of detector pixels, so plots can show counts '
-    'per detector pixel. Image pixels without a detector pixel behind them do not '
-    'count. For detectors downsampled at ingest, a detector pixel is a pixel of the '
-    'downsampled image.'
+_ROI_SIZE_NOTE = (
+    ' Each ROI carries its size, so plots can show counts per detector pixel, or '
+    'per unit area for detectors with a known pixel size. Image pixels without a '
+    'detector pixel behind them do not count. For detectors downsampled at ingest, '
+    'a detector pixel is a pixel of the downsampled image.'
 )
 
 
@@ -308,7 +336,9 @@ _BASE_DETECTOR_VIEWS: tuple[OutputView, ...] = (
         description=(
             'Detector image. With "since run start" shows accumulated counts; '
             'with "latest update" or a window, shows recent counts. With pixel '
-            'weighting, counts are per detector pixel.'
+            'weighting, shows the mean counts per detector pixel (geometric '
+            'projections) or counts/mm² (logical views of detectors with a known '
+            'pixel size).'
         ),
         params=(
             'coordinate_mode',
@@ -438,7 +468,7 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
             name='roi_spectra',
             title='ROI spectra',
             fields=('roi_spectra_cumulative', 'roi_spectra_current'),
-            description='Histogram for each active ROI region.' + _DETECTOR_PIXELS_NOTE,
+            description='Histogram for each active ROI region.' + _ROI_SIZE_NOTE,
             params=('coordinate_mode', 'toa_edges', 'wavelength_edges'),
         ),
         OutputView(
@@ -448,7 +478,7 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
             description=(
                 'Counts summed over each ROI and over the range filter, one value '
                 'per ROI. Unlike the ROI spectra, this respects the range filter.'
-                + _DETECTOR_PIXELS_NOTE
+                + _ROI_SIZE_NOTE
             ),
             params=('coordinate_mode', 'toa_range', 'wavelength_range'),
         ),
@@ -515,6 +545,48 @@ class DetectorViewOutputs(DetectorViewOutputsBase):
     )
 
 
+class AreaWeightedDetectorViewOutputs(DetectorViewOutputs):
+    """Outputs for logical views weighting by detector area, with ROI support.
+
+    The per-ROI outputs carry the ``detector_area`` coord in place of
+    ``detector_pixels``. The dashboard offers its per-ROI normalization by which
+    of the two the templates declare.
+    """
+
+    roi_spectra_cumulative: CumulativeOutput = pydantic.Field(
+        title='ROI spectra',
+        description=(
+            'Histogram for each active ROI region '
+            'accumulated since the start of the run.'
+        ),
+        default_factory=functools.partial(_make_roi_spectra_template, per_area=True),
+    )
+    roi_spectra_current: WindowOutput = pydantic.Field(
+        title='ROI spectra update',
+        description=(
+            'Histogram for each active ROI region '
+            'for the latest update interval only. Resets each update interval.'
+        ),
+        default_factory=functools.partial(_make_roi_spectra_template, per_area=True),
+    )
+    roi_counts_in_range_cumulative: CumulativeOutput = pydantic.Field(
+        title='Σ ROI',
+        description=(
+            'Counts summed over each ROI and over the range filter, '
+            'accumulated since the start of the run.'
+        ),
+        default_factory=functools.partial(_make_roi_scalars_template, per_area=True),
+    )
+    roi_counts_in_range_current: WindowOutput = pydantic.Field(
+        title='Σ ROI (update)',
+        description=(
+            'Counts summed over each ROI and over the range filter '
+            'for the latest update interval only. Resets each update interval.'
+        ),
+        default_factory=functools.partial(_make_roi_scalars_template, per_area=True),
+    )
+
+
 def _make_spectrum_template(output_dims: list[str]) -> sc.DataArray:
     # Append a placeholder spectral dim so the template has the right ndim for
     # plotter selection. The actual dim name is determined at runtime by the transform.
@@ -527,6 +599,7 @@ def make_detector_view_outputs(
     *,
     output_template: sc.DataArray | None = None,
     roi_support: bool = True,
+    per_area: bool = False,
     spectrum_view: SpectrumViewSpec | None = None,
 ) -> type[DetectorViewOutputsBase]:
     """
@@ -543,6 +616,9 @@ def make_detector_view_outputs(
         the spec is registered; the dashboard selects plotters by them.
     roi_support:
         Whether to include the ROI outputs.
+    per_area:
+        Whether the view weights by detector area, so that its ROI outputs carry
+        the ``detector_area`` coord in place of ``detector_pixels``.
     spectrum_view:
         Optional spectrum view configuration. When provided, the returned
         class includes an additional ``spectrum_view`` field with a template
@@ -553,9 +629,13 @@ def make_detector_view_outputs(
     :
         A subclass of DetectorViewOutputsBase with appropriate configuration.
     """
-    base_class: type[DetectorViewOutputsBase] = (
-        DetectorViewOutputs if roi_support else DetectorViewOutputsBase
-    )
+    base_class: type[DetectorViewOutputsBase]
+    if not roi_support:
+        base_class = DetectorViewOutputsBase
+    elif per_area:
+        base_class = AreaWeightedDetectorViewOutputs
+    else:
+        base_class = DetectorViewOutputs
 
     if output_ndim is not None and output_template is not None:
         raise ValueError("Pass either output_ndim or output_template, not both.")
@@ -630,13 +710,14 @@ def make_detector_view_params(
     spectrum_view: SpectrumViewSpec | None = None,
     *,
     base: type[DetectorViewParamsBase] = DetectorViewParams,
+    pixel_weighting: bool = True,
 ) -> type[DetectorViewParamsBase]:
-    """Return a detector-view params model, adding spectrum-specific fields.
+    """Return a detector-view params model, adding view-specific fields.
 
-    When ``spectrum_view.params_model`` is set, the returned model adds a
-    ``spectrum_params`` field of that model type so the runtime parameters can
-    be exposed in the UI. Workflows without spectrum-view (or whose spectrum
-    transform needs no runtime parameters) get ``base`` unchanged.
+    With ``pixel_weighting`` the returned model adds the fields of
+    :class:`PixelWeightingFields`. When ``spectrum_view.params_model`` is set, it
+    adds a ``spectrum_params`` field of that model type so the runtime parameters
+    can be exposed in the UI.
 
     Parameters
     ----------
@@ -645,15 +726,27 @@ def make_detector_view_params(
     base:
         Params model to extend, selecting which coordinate modes the spec
         offers. Defaults to the both-modes :class:`DetectorViewParams`.
+    pixel_weighting:
+        Whether the view offers pixel weighting of its image: geometric
+        projections and logical views weighting by area do, other logical views
+        do not.
     """
+    model = base
+    if pixel_weighting:
+
+        class DetectorViewWithPixelWeighting(PixelWeightingFields, model):  # type: ignore[valid-type,misc]
+            pass
+
+        model = DetectorViewWithPixelWeighting
+
     if spectrum_view is None or spectrum_view.params_model is None:
-        return base
+        return model
 
     params_model = spectrum_view.params_model
     title = spectrum_view.output_title
     description = spectrum_view.params_description
 
-    class DetectorViewWithSpectrumParams(base):  # type: ignore[valid-type,misc]
+    class DetectorViewWithSpectrumParams(model):  # type: ignore[valid-type,misc]
         spectrum_params: params_model = pydantic.Field(  # type: ignore[valid-type]
             title=title,
             description=description,

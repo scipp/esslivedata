@@ -83,6 +83,11 @@ From coarse to fine: **grid → cell → layer → plotter → presenter → fig
   `DetectorPixelMixin`) dividing per-ROI outputs by their `detector_pixels`
   coord, before any rate normalization. Offered only for outputs whose template
   declares the coord. See *detector pixel* in `src/ess/livedata/glossary.md`.
+- **Per Unit Area** — plot option (`normalization.per_unit_area`,
+  `DetectorPixelMixin`) dividing per-ROI outputs by their `detector_area` coord
+  in mm², before any rate normalization. Offered only for outputs whose template
+  declares the coord. See *`detector_area` coord* in
+  `src/ess/livedata/glossary.md`.
 - **Per Unit TOA / Wavelength** — plot option (`normalization.per_spectral_unit`,
   `SpectralUnitMixin`) dividing counts by the width of the spectral interval
   they were summed over: each bin for spectra, the spectral range coords for

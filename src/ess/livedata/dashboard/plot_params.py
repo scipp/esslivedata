@@ -11,7 +11,7 @@ from enum import StrEnum
 import pydantic
 import scipp as sc
 
-from ..config.roi_names import DETECTOR_PIXELS_COORD
+from ..config.roi_names import DETECTOR_AREA_COORD, DETECTOR_PIXELS_COORD
 from ..config.spectral_coords import SPECTRAL_RANGE_LOW_COORD, spectral_edge_dim
 from ..config.workflow_spec import Windowing
 
@@ -286,7 +286,8 @@ class TimeWindowParams(pydantic.BaseModel):
         default=WindowAggregation.auto,
         description=(
             "Aggregation method for window mode. 'auto' uses 'nansum' for "
-            "counts (unit='counts') and 'nanmean' otherwise."
+            "counts (unit 'counts', or counts per unit area) and 'nanmean' "
+            "otherwise."
         ),
         title="Aggregation",
     )
@@ -371,7 +372,12 @@ class RateNormalizationParams(pydantic.BaseModel):
 
 
 class DetectorPixelNormalizationParams(pydantic.BaseModel):
-    """Parameters for normalizing per-ROI values to one detector pixel."""
+    """Parameters for normalizing per-ROI values to the size of the ROI.
+
+    The size is the number of detector pixels inside the ROI, or their total area
+    for views of detectors with a known pixel size. An output carries one of the
+    two, so at most one of the options applies.
+    """
 
     per_detector_pixel: bool = pydantic.Field(
         default=False,
@@ -380,6 +386,14 @@ class DetectorPixelNormalizationParams(pydantic.BaseModel):
         "pixel is one detector element, not an image pixel. Combined with 'Counts "
         "Per Second', this gives counts per second per detector pixel.",
         title="Per Detector Pixel",
+    )
+    per_unit_area: bool = pydantic.Field(
+        default=False,
+        description="Divide each ROI's values by the total area of the detector "
+        "pixels inside the ROI, so that ROIs of different size can be compared. "
+        "The result is in counts/mm². Combined with 'Counts Per Second', this "
+        "gives counts per second per mm².",
+        title="Per Unit Area",
     )
 
 
@@ -411,7 +425,7 @@ class NormalizationParams(
     DetectorPixelNormalizationParams,
     RateNormalizationParams,
 ):
-    """Parameters for normalizing to rate, one detector pixel, and spectral unit."""
+    """Parameters for normalizing to rate, ROI size, and spectral unit."""
 
 
 class WindowModeMixin(pydantic.BaseModel, abc.ABC):
@@ -501,7 +515,7 @@ class RateMixin(pydantic.BaseModel):
 
 
 class DetectorPixelMixin(pydantic.BaseModel):
-    """Mixin adding a per-detector-pixel normalization section to plot parameters."""
+    """Mixin adding per-ROI-size normalization options to plot parameters."""
 
     normalization: DetectorPixelNormalizationParams = pydantic.Field(
         default_factory=DetectorPixelNormalizationParams,
@@ -512,8 +526,9 @@ class DetectorPixelMixin(pydantic.BaseModel):
     def hidden_pixel_fields(cls, template: sc.DataArray | None) -> frozenset[str]:
         """Return this class's fields whose control the output cannot back.
 
-        The option divides by the ``detector_pixels`` coord, so it is offered only
-        when the output template declares that coord. Unlike
+        'Per Detector Pixel' divides by the ``detector_pixels`` coord and 'Per
+        Unit Area' by the ``detector_area`` coord, so each is offered only when
+        the output template declares its coord. Unlike
         :meth:`WindowModeMixin.hidden_fields` this is strict for outputs without a
         template: an option that fails on every update is worse than one that is
         absent.
@@ -528,9 +543,15 @@ class DetectorPixelMixin(pydantic.BaseModel):
         :
             Dotted paths of the sub-fields to omit from the config UI.
         """
-        if template is not None and DETECTOR_PIXELS_COORD in template.coords:
-            return frozenset()
-        return frozenset({'normalization.per_detector_pixel'})
+        coords = {} if template is None else template.coords
+        return frozenset(
+            f'normalization.{field}'
+            for field, coord in (
+                ('per_detector_pixel', DETECTOR_PIXELS_COORD),
+                ('per_unit_area', DETECTOR_AREA_COORD),
+            )
+            if coord not in coords
+        )
 
 
 class SpectralUnitMixin(pydantic.BaseModel):
@@ -584,7 +605,7 @@ class ImageNormalizationMixin(SpectralUnitMixin, RateMixin):
 
 
 class NormalizationMixin(SpectralUnitMixin, DetectorPixelMixin, RateMixin):
-    """Mixin adding rate, per-detector-pixel and per-spectral-unit normalization."""
+    """Mixin adding rate, per-ROI-size and per-spectral-unit normalization."""
 
     normalization: NormalizationParams = pydantic.Field(
         default_factory=NormalizationParams,

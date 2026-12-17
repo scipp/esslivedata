@@ -383,6 +383,65 @@ class TestLogicalProjector:
         with pytest.raises(ValueError, match='not an output dim'):
             projector.compute_weights(empty_detector)
 
+    @pytest.mark.parametrize(
+        ('reduction_dim', 'pixels_per_image_pixel'), [(None, 1), ('y', 4)]
+    )
+    def test_weights_count_detector_pixels_without_pixel_area(
+        self, reduction_dim, pixels_per_image_pixel
+    ):
+        empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
+        projector = LogicalProjector(
+            transform=make_logical_transform(4, 4), reduction_dim=reduction_dim
+        )
+
+        weights = projector.compute_weights(empty_detector)
+
+        assert weights.unit == 'dimensionless'
+        np.testing.assert_array_equal(weights.values, pixels_per_image_pixel)
+
+    @pytest.mark.parametrize(
+        ('reduction_dim', 'pixels_per_image_pixel'), [(None, 1), ('y', 4)]
+    )
+    def test_weights_sum_detector_area_with_pixel_area(
+        self, reduction_dim, pixels_per_image_pixel
+    ):
+        empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
+        projector = LogicalProjector(
+            transform=make_logical_transform(4, 4), reduction_dim=reduction_dim
+        )
+
+        weights = projector.compute_weights(
+            empty_detector, sc.scalar(250.0, unit='um**2')
+        )
+
+        assert weights.unit == 'mm**2'
+        np.testing.assert_allclose(
+            weights.values, pixels_per_image_pixel * 250e-6, rtol=1e-6
+        )
+
+    def test_weights_average_over_depth_dims(self):
+        # 3D detector: x (4) by y (4) pixels in 2 planes one behind the other.
+        empty_detector = make_fake_empty_detector(y_size=8, x_size=4)
+
+        def transform(da: sc.DataArray) -> sc.DataArray:
+            return da.fold(dim='detector_number', sizes={'plane': 2, 'y': 4, 'x': 4})
+
+        projector = LogicalProjector(
+            transform=transform, reduction_dim=['plane', 'y'], depth_dims=('plane',)
+        )
+
+        weights = projector.compute_weights(
+            empty_detector, sc.scalar(2.0, unit='mm**2')
+        )
+
+        # The 4 pixels along y count, the 2 planes behind them share one face.
+        assert weights.sizes == {'x': 4}
+        np.testing.assert_allclose(weights.values, 4 * 2.0)
+
+    def test_depth_dims_must_be_reduction_dims(self):
+        with pytest.raises(ValueError, match='not reduction dims'):
+            LogicalProjector(transform=None, reduction_dim='y', depth_dims=('x',))
+
     def test_reverse_dims_rejects_dim_with_coord(self):
         empty_detector = make_fake_empty_detector(y_size=4, x_size=4)
 

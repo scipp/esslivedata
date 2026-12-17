@@ -17,28 +17,19 @@ from pydantic import BaseModel, Field, model_validator
 TimeUnit = Literal['ns', 'us', 'μs', 'ms', 's']
 
 
-class WeightingMethod(StrEnum):
-    """
-    How the weight of an image pixel is computed.
-
-    - PIXEL_NUMBER: The number of detector pixels that map to the image pixel.
-    """
-
-    PIXEL_NUMBER = 'pixel_number'
-
-
 class PixelWeighting(BaseModel):
-    """Divides a detector image by a weight per image pixel."""
+    """Divides a detector image by a weight per image pixel.
+
+    The weight follows from the kind of view: the number of detector pixels behind
+    an image pixel for geometric projections, their total area for logical views
+    of detectors with a known pixel size.
+    """
 
     enabled: bool = Field(
         default=True,
-        description="Divide each image pixel by its weight, so that the image shows "
-        "counts per detector pixel.",
-    )
-    method: WeightingMethod = Field(
-        default=WeightingMethod.PIXEL_NUMBER,
-        description="How the weight of an image pixel is computed. 'pixel_number': "
-        "the number of detector pixels that map to the image pixel.",
+        description="Divide each image pixel by its weight: the number of detector "
+        "pixels behind it in geometric projections, giving the mean counts per "
+        "detector pixel, or their total area in logical views, giving counts/mm².",
     )
 
 

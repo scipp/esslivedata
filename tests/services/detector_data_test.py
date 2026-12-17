@@ -240,7 +240,7 @@ def test_odin_cumulative_resets_when_the_readout_resolution_changes() -> None:
     source_name = 'timepix3'
     app.publish_config_message(
         workflow_spec.WorkflowConfig(
-            identifier=workflow_id, job_id=_job_id(source_name)
+            identifier=workflow_id, job_id=_job_id(source_name), params=_UNWEIGHTED
         )
     )
     service.step()

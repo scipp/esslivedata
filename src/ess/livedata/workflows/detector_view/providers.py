@@ -38,6 +38,7 @@ from .types import (
     EventCoordName,
     HistogramBins,
     HistogramSlice,
+    PixelArea,
     PixelWeights,
     SampleGeometry,
     ScreenBinnedEvents,
@@ -103,12 +104,14 @@ def project_wavelength_detector(
 def compute_pixel_weights(
     projector: Projector,
     empty_detector: EmptyDetector[SampleRun],
+    pixel_area: PixelArea,
 ) -> PixelWeights:
     """
-    Compute pixel weights for normalizing screen pixels.
+    Compute the weight of each image pixel, see :data:`PixelWeights`.
 
-    Returns the number of detector pixels contributing to each screen pixel.
-    Used to normalize output images when pixel weighting is enabled.
+    Geometric projections weight by the mean number of detector pixels behind
+    each image pixel. Logical views weight by the total area of those detector
+    pixels if ``pixel_area`` is given, else by their number.
 
     Parameters
     ----------
@@ -116,16 +119,23 @@ def compute_pixel_weights(
         Projector instance (geometric or logical).
     empty_detector:
         Empty detector structure (used by logical projector for shape info).
+    pixel_area:
+        Area of one detector pixel, for logical views weighting by area.
 
     Returns
     -------
     :
-        2D array of weights matching screen dimensions.
+        Weights with the dims of the image.
     """
     if isinstance(projector, GeometricProjector):
+        if pixel_area is not None:
+            raise ValueError(
+                "Geometric projections weight by the number of detector pixels, "
+                "not by their area."
+            )
         return PixelWeights(projector.compute_weights())
     elif isinstance(projector, LogicalProjector):
-        return PixelWeights(projector.compute_weights(empty_detector))
+        return PixelWeights(projector.compute_weights(empty_detector, pixel_area))
     else:
         raise TypeError(f"Unknown projector type: {type(projector)}")
 
@@ -294,10 +304,12 @@ def detector_image(
     histogram_slice:
         Optional (low, high) range for slicing. If None, sum over full range.
     weights:
-        Number of detector pixels per image pixel.
+        Weight of each image pixel, see :data:`PixelWeights`.
     use_weighting:
-        Whether to divide the image by ``weights``, giving counts per detector
-        pixel. Screen pixels without detector pixels then become 0/0 = NaN.
+        Whether to divide the image by ``weights``: giving the mean counts per
+        detector pixel for geometric projections, or counts/mm² for logical views
+        weighting by area. Image pixels without detector pixels then become
+        0/0 = NaN.
 
     Returns
     -------

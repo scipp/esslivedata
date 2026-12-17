@@ -3744,6 +3744,18 @@ class TestRateNormalizationIntegration:
         )
         assert image.vdims[0].unit == 'counts/s'
 
+    def test_image_plotter_normalizes_counts_per_area(self, counts_2d, data_key):
+        """Images of logical views weighted by area are counts/mm²."""
+        per_area = counts_2d / sc.scalar(2.0, unit='mm**2')
+        plotter = plots.ImagePlotter.from_params(
+            PlotParams2d(normalization={'per_second': True})
+        )
+        plotter.compute({'primary': {data_key: per_area}})
+        image = single_layer(plotter)
+        np.testing.assert_allclose(
+            image.dimension_values(2, flat=False), [[1.0, 2.0], [3.0, 4.0]]
+        )
+
     def test_window_aggregated_counts_become_a_rate(self, data_key):
         """Windowed counts normalize by the window the extractor stamped.
 
@@ -3977,6 +3989,75 @@ class TestDetectorPixelNormalization:
         curves = _curves_by_label(plotter)
         np.testing.assert_allclose(curves['roi=0'].dimension_values(1), [1.0, 2.0])
         np.testing.assert_allclose(curves['roi=1'].dimension_values(1), [2.0, 4.0])
+
+
+def _roi_spectra_with_area(
+    counts: list[list[float]], detector_area: list[float]
+) -> sc.DataArray:
+    """Per-ROI spectra of a view weighted by area, over a 2 s window."""
+    return (
+        _roi_spectra(counts, [1.0] * len(counts))
+        .drop_coords('detector_pixels')
+        .assign_coords(
+            detector_area=sc.array(dims=['roi'], values=detector_area, unit='mm**2')
+        )
+    )
+
+
+class TestUnitAreaNormalization:
+    """'Per Unit Area' divides each ROI by its ``detector_area`` coord."""
+
+    @pytest.fixture
+    def data_key(self) -> DataKey:
+        return DataKey(
+            workflow_id=WorkflowId(instrument='i', name='detector_view', version=1),
+            source_name='panel',
+            output_name='roi_spectra_current',
+        )
+
+    def test_lines_divide_each_roi_by_its_own_area(self, data_key):
+        totals = _roi_spectra_with_area([[4.0, 0.0], [3.0, 0.0]], [4.0, 1.5])
+        plotter = plots.LinePlotter.from_params(
+            PlotParams1d(normalization={'per_unit_area': True})
+        )
+
+        plotter.compute({PRIMARY: {data_key: totals['toa', 0]}})
+
+        line = single_layer(plotter)
+        np.testing.assert_allclose(line.dimension_values(1), [1, 2])
+        assert line.vdims[0].unit == 'counts/mm²'
+
+    def test_combines_with_rate_to_counts_per_second_per_area(self, data_key):
+        plotter = plots.Overlay1DPlotter.from_params(
+            PlotParams1d(normalization={'per_unit_area': True, 'per_second': True})
+        )
+
+        plotter.compute(
+            {
+                PRIMARY: {
+                    data_key: _roi_spectra_with_area(
+                        [[4.0, 8.0], [3.0, 6.0]], [4.0, 1.5]
+                    )
+                }
+            }
+        )
+
+        curves = _curves_by_label(plotter)
+        np.testing.assert_allclose(curves['roi=0'].dimension_values(1), [0.5, 1.0])
+        np.testing.assert_allclose(curves['roi=1'].dimension_values(1), [1.0, 2.0])
+        assert curves['roi=0'].vdims[0].unit == 'counts/mm²/s'
+
+    def test_missing_coord_shows_error_instead_of_unnormalized_data(self, data_key):
+        data = _roi_spectra([[4.0, 8.0], [3.0, 6.0]], [4.0, 1.5])
+        plotter = plots.Overlay1DPlotter.from_params(
+            PlotParams1d(normalization={'per_unit_area': True})
+        )
+
+        plotter.compute({PRIMARY: {data_key: data}})
+
+        assert not _curves_by_label(plotter)
+        (text,) = plotter.get_cached_state().traverse(lambda el: el, [hv.Text])
+        assert 'detector_area' in text.text
 
 
 def _spectral_range(low: float, high: float, unit: str) -> dict[str, sc.Variable]:
