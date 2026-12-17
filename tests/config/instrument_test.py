@@ -871,7 +871,7 @@ class TestDetectorDownsampling:
 
     def configure(self, instrument: Instrument, name: str = 'det') -> None:
         instrument.configure_detector_downsampling(
-            name, resolution=512, source_resolution=4096, reconfigurable=True
+            name, resolution=512, max_source_resolution=4096
         )
 
     def test_is_off_unless_configured(self, instrument: Instrument) -> None:
@@ -884,7 +884,7 @@ class TestDetectorDownsampling:
         instrument.configure_detector('other', detector_number=self.square_grid(4096))
         self.configure(instrument)
 
-        assert instrument.get_downsampling('det').resolution == 512
+        assert instrument.get_downsampling('det').grid.shape == (512, 512)
         assert instrument.get_downsampling('other') is None
 
     def test_detector_number_becomes_the_target_grid(
@@ -916,7 +916,7 @@ class TestDetectorDownsampling:
         instrument.configure_detector('det', detector_number=self.square_grid(4096))
         self.configure(instrument)
 
-        assert instrument.get_downsampling('det').max_resolution == 4096
+        assert instrument.get_downsampling('det').max_source_shape == (4096, 4096)
 
     def test_rejects_unknown_detector(self, instrument: Instrument) -> None:
         with pytest.raises(ValueError, match='not in declared detector_names'):
@@ -928,43 +928,87 @@ class TestDetectorDownsampling:
     ) -> None:
         with pytest.raises(ValueError, match='must be positive'):
             instrument.configure_detector_downsampling(
-                'det', resolution=resolution, source_resolution=4096
+                'det', resolution=resolution, max_source_resolution=4096
             )
 
-    @pytest.mark.parametrize('source_resolution', [0, -256, 768, 256])
+    @pytest.mark.parametrize('max_source_resolution', [0, -256, 768, 256])
     def test_rejects_a_source_the_resolution_cannot_reach_by_doubling(
-        self, instrument: Instrument, source_resolution: int
+        self, instrument: Instrument, max_source_resolution: int
     ) -> None:
         # Below the target, or above it by a ratio that is not a power of two.
         with pytest.raises(ValueError, match='times a power of two'):
             instrument.configure_detector_downsampling(
-                'det', resolution=512, source_resolution=source_resolution
+                'det', resolution=512, max_source_resolution=max_source_resolution
             )
 
     def test_accepts_resolutions_that_are_not_powers_of_two(
         self, instrument: Instrument
     ) -> None:
         instrument.configure_detector_downsampling(
-            'det', resolution=250, source_resolution=4000
+            'det', resolution=250, max_source_resolution=4000
         )
 
-        assert instrument.get_downsampling('det').resolution == 250
+        assert instrument.get_downsampling('det').grid.shape == (250, 250)
 
-    def test_a_fixed_readout_states_the_stride(self, instrument: Instrument) -> None:
-        instrument.configure_detector('det', detector_number=self.square_grid(4096))
-        instrument.configure_detector_downsampling(
-            'det', resolution=512, source_resolution=4096
-        )
-
-        assert instrument.get_downsampling('det').source_resolution == 4096
-
-    def test_a_reconfigurable_readout_leaves_the_stride_to_be_inferred(
+    def test_an_int_resolution_leaves_the_stride_to_be_inferred(
         self, instrument: Instrument
     ) -> None:
         instrument.configure_detector('det', detector_number=self.square_grid(4096))
         self.configure(instrument)
 
-        assert instrument.get_downsampling('det').source_resolution is None
+        assert instrument.get_downsampling('det').inferred
+
+    def test_an_int_resolution_requires_the_maximum_readout(
+        self, instrument: Instrument
+    ) -> None:
+        with pytest.raises(ValueError, match='needs max_source_resolution'):
+            instrument.configure_detector_downsampling('det', resolution=512)
+
+    def test_a_mapping_takes_the_stride_from_the_declared_grid(
+        self, instrument: Instrument
+    ) -> None:
+        declared = sc.arange('detector_number', 1, 1 + 12 * 100 * 100, unit=None)
+        instrument.configure_detector(
+            'det',
+            detector_number=declared.fold(
+                dim='detector_number', sizes={'panel': 12, 'y': 100, 'x': 100}
+            ),
+        )
+        instrument.configure_detector_downsampling('det', resolution={'y': 25, 'x': 25})
+
+        downsampling = instrument.get_downsampling('det')
+        assert not downsampling.inferred
+        assert downsampling.max_source_shape == (12, 100, 100)
+        assert instrument.get_detector_number('det').sizes == {
+            'panel': 12,
+            'y': 25,
+            'x': 25,
+        }
+
+    def test_a_mapping_rejects_a_max_source_resolution(
+        self, instrument: Instrument
+    ) -> None:
+        with pytest.raises(ValueError, match='applies only to an inferred'):
+            instrument.configure_detector_downsampling(
+                'det', resolution={'y': 25}, max_source_resolution=100
+            )
+
+    @pytest.mark.parametrize(
+        'resolution',
+        [{}, {'y': 0}, {'y': 25, 'x': -1}, {'y': 25.0}, {'y': True}, {'y': '25'}],
+    )
+    def test_a_mapping_rejects_sizes_that_are_not_positive_integers(
+        self, instrument: Instrument, resolution: dict[str, object]
+    ) -> None:
+        with pytest.raises(ValueError, match='positive'):
+            instrument.configure_detector_downsampling('det', resolution=resolution)
+
+    def test_a_mapping_without_a_declared_grid_fails_on_resolution(
+        self, instrument: Instrument
+    ) -> None:
+        instrument.configure_detector_downsampling('det', resolution={'y': 25})
+        with pytest.raises(ValueError, match='none is declared'):
+            instrument.get_downsampling('det')
 
 
 def test_source_pulses_override_is_read_from_the_environment(

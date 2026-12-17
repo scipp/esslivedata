@@ -62,6 +62,8 @@ def test_timepix3_downsampling_follows_the_file_numbering(tbl: Instrument) -> No
     """The Timepix3 file counts from 1 with the first dimension fastest,
     ``detector_number[i, j] = 1 + i + 4096 * j``."""
     downsampling = tbl.get_downsampling('timepix3')
+    # The readout is reconfigured during operation, so its stride is inferred.
+    assert downsampling.inferred
     assert downsampling.first_id == 1
     assert downsampling.grid.sizes == {
         'dim_0': specs.TIMEPIX3_IMAGE_RESOLUTION,

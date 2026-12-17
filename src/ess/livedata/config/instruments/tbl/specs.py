@@ -123,8 +123,7 @@ register_monitor_workflow_specs(
 instrument.configure_detector_downsampling(
     'timepix3',
     resolution=TIMEPIX3_IMAGE_RESOLUTION,
-    source_resolution=TIMEPIX3_PANEL_RESOLUTION,
-    reconfigurable=True,
+    max_source_resolution=TIMEPIX3_PANEL_RESOLUTION,
 )
 
 instrument.add_logical_view(

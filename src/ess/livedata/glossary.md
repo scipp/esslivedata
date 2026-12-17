@@ -124,7 +124,7 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
 
 - **Detector pixel** — one detector element as the workflow receives it, i.e.
   one `detector_number`. For detectors downsampled at ingest
-  (`config/detector_downsampling.py`, e.g. Timepix3) it is a pixel of the
+  (`config/detector_downsampling.py`, e.g. Timepix3, NMX, BEER) it is a pixel of the
   downsampled image, not of the physical detector.
 - **Image pixel** — one bin of a detector-view image (`workflows/detector_view/`).
   Older code says *screen pixel*, *screen bin* or *output pixel*.

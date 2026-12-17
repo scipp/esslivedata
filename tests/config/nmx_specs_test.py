@@ -41,9 +41,10 @@ def test_panel_is_ingested_on_a_named_grid_from_its_own_id_base(
         'x': PANEL_IMAGE_RESOLUTION,
         'y': PANEL_IMAGE_RESOLUTION,
     }
-    # The readout is fixed, so the stride is stated rather than inferred, and
-    # agrees with the grid the panel declares.
-    assert downsampling.source_resolution == PANEL_RESOLUTION
+    # The readout is fixed, so the stride is the declared grid's rather than
+    # inferred from the event ids.
+    assert not downsampling.inferred
+    assert downsampling.max_source_shape == (PANEL_RESOLUTION, PANEL_RESOLUTION)
 
 
 def test_ingest_yields_the_block_sum_of_the_full_resolution_image(

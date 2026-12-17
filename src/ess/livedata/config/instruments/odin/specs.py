@@ -71,8 +71,7 @@ register_monitor_workflow_specs(instrument, instrument.monitors)
 instrument.configure_detector_downsampling(
     'timepix3',
     resolution=TIMEPIX3_IMAGE_RESOLUTION,
-    source_resolution=TIMEPIX3_PANEL_RESOLUTION,
-    reconfigurable=True,
+    max_source_resolution=TIMEPIX3_PANEL_RESOLUTION,
 )
 
 # Detector view spec registration (with ROI support)

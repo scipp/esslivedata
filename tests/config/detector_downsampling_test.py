@@ -5,7 +5,10 @@ import pytest
 import scipp as sc
 from structlog.testing import capture_logs
 
-from ess.livedata.config.detector_downsampling import resolve_downsampling
+from ess.livedata.config.detector_downsampling import (
+    DetectorDownsampling,
+    resolve_downsampling,
+)
 
 
 def square_grid(side: int, first_id: int = 0) -> sc.Variable:
@@ -18,11 +21,22 @@ def resolve(
     declared: sc.Variable | None,
     *,
     resolution: int = 512,
-    source_resolution: int = 4096,
-    reconfigurable: bool = True,
-):
-    return resolve_downsampling(
-        'det', resolution, source_resolution, reconfigurable, declared
+    max_source_resolution: int = 4096,
+) -> DetectorDownsampling:
+    return resolve_downsampling('det', resolution, max_source_resolution, declared)
+
+
+def resolve_fixed(
+    declared: sc.Variable | None, resolution: dict[str, int]
+) -> DetectorDownsampling:
+    return resolve_downsampling('det', resolution, None, declared)
+
+
+def grid(sizes: dict[str, int], first_id: int = 0) -> sc.Variable:
+    """A row-major enumeration of a grid of the given sizes."""
+    n = int(np.prod(list(sizes.values())))
+    return sc.arange('detector_number', first_id, first_id + n, unit=None).fold(
+        dim='detector_number', sizes=sizes
     )
 
 
@@ -87,30 +101,73 @@ class TestNonPowerOfTwoResolutions:
 
     def test_accepts_a_panel_and_target_that_are_not_powers_of_two(self) -> None:
         downsampling = resolve(
-            square_grid(1000), resolution=250, source_resolution=4000
+            square_grid(1000), resolution=250, max_source_resolution=4000
         )
-        assert downsampling.resolution == 250
         assert downsampling.grid.sizes == {'dim_0': 250, 'dim_1': 250}
 
 
-class TestFixedSourceResolution:
-    """Where the readout cannot be reconfigured, the stride is stated."""
+class TestInferredReadout:
+    def test_is_inferred_up_to_the_configured_maximum(self) -> None:
+        downsampling = resolve(square_grid(1024))
+        assert downsampling.inferred
+        assert downsampling.max_source_shape == (4096, 4096)
 
-    def test_is_taken_from_the_configuration(self) -> None:
-        downsampling = resolve(
-            square_grid(1024), source_resolution=1024, reconfigurable=False
-        )
-        assert downsampling.source_resolution == 1024
 
-    def test_is_none_where_the_readout_is_reconfigurable(self) -> None:
-        assert resolve(square_grid(1024)).source_resolution is None
+class TestFixedReadout:
+    """A mapping of target sizes: the declared grid is the source layout."""
 
-    def test_rejects_a_declared_side_that_disagrees(self) -> None:
-        # Nothing revises a fixed stride at runtime, so the disagreement has to
-        # be loud here rather than a quietly scrambled image later. A smaller
-        # side is merely a past readout where the resolution is inferred.
-        with pytest.raises(ValueError, match='fixed'):
-            resolve(square_grid(1024), source_resolution=4096, reconfigurable=False)
+    def test_max_source_shape_is_the_declared_grid(self) -> None:
+        declared = grid({'panel': 3, 'y': 8, 'x': 6}, first_id=1)
+        downsampling = resolve_fixed(declared, {'y': 4, 'x': 2})
+        assert not downsampling.inferred
+        assert downsampling.max_source_shape == (3, 8, 6)
+        assert downsampling.first_id == 1
+
+    def test_dims_not_listed_keep_their_full_size(self) -> None:
+        declared = grid({'panel': 3, 'y': 8, 'x': 6})
+        downsampling = resolve_fixed(declared, {'y': 4, 'x': 2})
+        assert downsampling.grid.sizes == {'panel': 3, 'y': 4, 'x': 2}
+        assert downsampling.grid.dims == ('panel', 'y', 'x')
+        assert downsampling.grid.min().value == 0
+        assert downsampling.grid.max().value == 3 * 4 * 2 - 1
+
+    def test_accepts_any_integer_ratio(self) -> None:
+        # Nothing is inferred, so the power-of-two rule does not apply.
+        downsampling = resolve_fixed(grid({'y': 1000, 'x': 1000}), {'y': 200})
+        assert downsampling.grid.sizes == {'y': 200, 'x': 1000}
+
+    def test_target_grid_lists_the_slow_axis_first(self) -> None:
+        downsampling = resolve_fixed(fast_first_grid(8, first_id=1), {'dim_0': 4})
+        assert downsampling.grid.dims == ('dim_1', 'dim_0')
+        assert downsampling.max_source_shape == (8, 8)
+
+    def test_requires_a_declared_grid(self) -> None:
+        # There is nothing to infer from, and assuming a layout would scramble
+        # the image with nothing to notice it by.
+        with pytest.raises(ValueError, match='none is declared'):
+            resolve_fixed(None, {'y': 4})
+
+    def test_rejects_a_size_that_does_not_divide_the_declared_one(self) -> None:
+        with pytest.raises(ValueError, match='divide'):
+            resolve_fixed(grid({'y': 1000, 'x': 1000}), {'y': 300})
+
+    def test_rejects_unknown_dims(self) -> None:
+        with pytest.raises(ValueError, match='along'):
+            resolve_fixed(grid({'y': 8, 'x': 8}), {'z': 4})
+
+    def test_rejects_a_non_contiguous_grid(self) -> None:
+        declared = grid({'panel': 2, 'y': 4, 'x': 4}).copy()
+        declared.values[1, 2, 3] += 1000
+        with pytest.raises(ValueError, match='contiguously'):
+            resolve_fixed(declared, {'y': 2})
+
+    def test_rejects_a_grid_enumerated_in_neither_dim_order(self) -> None:
+        # (panel, y, x) enumerated with y fastest: neither the declared order
+        # nor its reverse, so reading ids as row-major indices would scramble.
+        ids = np.arange(2 * 4 * 6).reshape(2, 6, 4).transpose(0, 2, 1)
+        declared = sc.array(dims=['panel', 'y', 'x'], values=ids.copy())
+        with pytest.raises(ValueError, match='contiguously'):
+            resolve_fixed(declared, {'y': 2})
 
 
 class TestDeclaredGridRejections:
@@ -131,13 +188,13 @@ class TestDeclaredGridRejections:
         # 1000 = 200 * 5 tiles cleanly, but 200 doubled never reaches 1000, so
         # the preprocessor could not infer this source however well it tiles.
         with pytest.raises(ValueError, match='power of two'):
-            resolve(square_grid(1000), resolution=200, source_resolution=1600)
+            resolve(square_grid(1000), resolution=200, max_source_resolution=1600)
 
     def test_rejects_a_side_above_the_configured_maximum(self) -> None:
-        # source_resolution is meant to be what the hardware can read out, so a
+        # max_source_resolution is meant to be what the hardware can read out, so a
         # file declaring more than that means one of the two is wrong.
         with pytest.raises(ValueError, match='at most'):
-            resolve(square_grid(4096), source_resolution=2048)
+            resolve(square_grid(4096), max_source_resolution=2048)
 
     def test_rejects_ids_that_enumerate_by_tile(self) -> None:
         # The remap inverts 'id = slow * side + fast'. A file enumerating the

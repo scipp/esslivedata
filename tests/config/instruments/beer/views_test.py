@@ -3,15 +3,20 @@
 """Tests for BEER logical detector views.
 
 No BEER geometry file is available to the tests, so the bank layout is rebuilt
-from the NeXus baseline as found in ``coda_beer_999999_00030908.hdf`` (and in
-the geometry extracted from it, ``geometry-beer-2026-11-18.nxs``):
+from the NeXus baseline as found in ``coda_beer_999999_00032989.hdf``:
 
-- ``detector_number[i, j, k] = first + i + 1000 * j + 1_000_000 * k``.
+- ``detector_number[k, j, i] = first + i + 1000 * j + 1_000_000 * k``, i.e.
+  ``(panel, y, x)`` in row-major order.
 - ``x_pixel_offset`` runs along ``i``, ``y_pixel_offset`` along ``j`` (both from
   +0.4995 m down to -0.4995 m in 1 mm steps), ``z_pixel_offset`` along ``k``
-  (-9.5 mm to +9.5 mm, 12 panels).
+  (-104.5 mm to +104.5 mm, 12 panels at a 19 mm pitch).
 - Placement: translation by 2 m along z, then rotation about y by +90 degrees
   (``beer_detector_s2``) or -90 degrees (``beer_detector_n2``).
+
+The views receive the bank at the resolution it is ingested at, so each
+ingested pixel is given the mean position of the 1 mm pixels it covers. That
+the preprocessor puts each event in the ingested pixel covering it is checked
+in ``tests/config/beer_specs_test.py``.
 
 Images are checked as seen from the sample: lab +y is up, and screen-right is
 the right-hand side of an observer at the sample facing the bank.
@@ -21,32 +26,34 @@ import numpy as np
 import pytest
 import scipp as sc
 
+from ess.livedata.config.instrument import instrument_registry
+from ess.livedata.config.instruments import get_config
 from ess.livedata.config.instruments.beer.specs import detector_pixel_ranges
+from ess.livedata.config.instruments.beer.views import BANK_SIZES, INGEST_RESOLUTION
 from tests.helpers.logical_view import project_pixels
-
-# Each bank has 12M pixels; projecting them takes ~2 s per view and bank.
-pytestmark = pytest.mark.slow
 
 _ROTATION_DEG = {'beer_detector_s2': 90.0, 'beer_detector_n2': -90.0}
 
 
+def _block_centres(dim: str) -> np.ndarray:
+    """Mean offset of the 1 mm pixels covered by each ingested pixel along dim."""
+    fine = 0.4995 - 0.001 * np.arange(BANK_SIZES[dim])
+    return fine.reshape(INGEST_RESOLUTION[dim], -1).mean(axis=1)
+
+
 def _lab_pixels(source_name: str) -> sc.DataArray:
-    """Lab-frame pixel positions of a bank, in ``detector_number`` order."""
-    first, last = detector_pixel_ranges[source_name]
-    n = np.arange(last - first + 1)
-    i, j, k = n % 1000, (n // 1000) % 1000, n // 1_000_000
-    offsets = sc.vectors(
-        dims=['detector_number'],
-        values=np.stack(
-            [
-                0.4995 - 0.001 * i,
-                0.4995 - 0.001 * j,
-                np.linspace(-0.0095, 0.0095, 12)[k],
-            ],
-            axis=1,
-        ),
-        unit='m',
+    """Lab-frame positions of the ingested pixels of a bank."""
+    get_config('beer')
+    instrument = instrument_registry['beer']
+    instrument.load_factories()
+    grid = instrument.get_detector_number(source_name)
+    k, j, i = np.meshgrid(
+        np.linspace(-0.1045, 0.1045, BANK_SIZES['panel']),
+        _block_centres('y'),
+        _block_centres('x'),
+        indexing='ij',
     )
+    offsets = sc.vectors(dims=grid.dims, values=np.stack([i, j, k], axis=-1), unit='m')
     rotation = sc.spatial.rotations_from_rotvecs(
         sc.vector([0.0, _ROTATION_DEG[source_name], 0.0], unit='deg')
     )
@@ -55,9 +62,7 @@ def _lab_pixels(source_name: str) -> sc.DataArray:
     return sc.DataArray(
         sc.ones(sizes=position.sizes),
         coords={
-            'detector_number': sc.array(
-                dims=['detector_number'], values=first + n, unit=None
-            ),
+            'detector_number': grid,
             **{axis: getattr(position.fields, axis) for axis in 'xyz'},
         },
     )
