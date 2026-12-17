@@ -21,7 +21,6 @@ from ess.livedata.config.source_pulses import EVIDENCE_SPACINGS
 from ess.livedata.config.workflow_spec import JobId
 from ess.livedata.core.job_manager import JobAction, JobCommand
 from ess.livedata.core.message import StreamKind
-from ess.livedata.kafka.message_adapter import FakeKafkaMessage
 from ess.livedata.services.monitor_data import make_monitor_service_builder
 from tests.helpers.livedata_app import LivedataApp
 
@@ -178,19 +177,17 @@ def test_pixellated_monitor_publishes_image_alongside_histogram() -> None:
 
     # Pixel (x, y) has id 1 + x + 32 * y
     pixel_id = [1 + 3 + 32 * 1] * 5 + [32 * 32] * 2
-    app.consumer.add_message(
-        FakeKafkaMessage(
-            value=eventdata_ev44.serialise_ev44(
-                source_name='monitor2',
-                message_id=0,
-                reference_time=[1_000_000_000],
-                reference_time_index=0,
-                time_of_flight=[10_000_000] * len(pixel_id),
-                pixel_id=pixel_id,
-            ),
-            topic=app.monitor_topic,
-            timestamp=1_000,
-        )
+    app.publish_data(
+        topic=app.monitor_topic,
+        time=1,
+        data=eventdata_ev44.serialise_ev44(
+            source_name='monitor2',
+            message_id=0,
+            reference_time=[1_000_000_000],
+            reference_time_index=0,
+            time_of_flight=[10_000_000] * len(pixel_id),
+            pixel_id=pixel_id,
+        ),
     )
     app.service.step()
 

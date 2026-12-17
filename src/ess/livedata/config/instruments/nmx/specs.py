@@ -52,8 +52,8 @@ register_monitor_workflow_specs(
 )
 
 # monitor2 is pixellated, 32x32. The event ids follow the readout's 2-D beam
-# monitor numbering, 1 + x + 32 * y. The run files carry neither pixel ids nor
-# positions for it, so the orientation of the image is unconfirmed.
+# monitor numbering, 1 + x + 32 * y. The run files carry no detector_number or
+# pixel offsets for it, so the orientation of the image is unconfirmed.
 instrument.configure_pixellated_monitor(
     'monitor2',
     detector_number=sc.arange('detector_number', 1, 32 * 32 + 1, unit=None).fold(
