@@ -369,7 +369,7 @@ def _reverse(da: sc.DataArray, dims: tuple[str, ...]) -> sc.DataArray:
         axes = tuple(var.dims.index(dim) for dim in dims if dim in var.dims)
         if not axes:
             return var
-        if var.bins is not None:
+        if var.is_binned:
             constituents = var.bins.constituents
             return sc.bins(
                 begin=flip(constituents['begin']),
