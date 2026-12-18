@@ -224,7 +224,7 @@ def compute_detector_histogram(
         Histogram with spatial dims and the event coordinate dimension, as int32
         counts.
     """
-    if screen_binned_events.bins is None:
+    if not screen_binned_events.is_binned:
         # Already dense data (shouldn't happen in normal flow)
         result = screen_binned_events
     else:

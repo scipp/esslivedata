@@ -42,12 +42,12 @@ def grid_like(binned: sc.DataArray, unit: str | None = None) -> sc.DataArray:
     Raises
     ------
     ValueError
-        If ``binned.bins`` is ``None``.
+        If ``binned`` is not binned.
 
     """
     import numpy as np
 
-    if binned.bins is None:
+    if not binned.is_binned:
         raise ValueError("Bins not found.")
 
     return sc.DataArray(

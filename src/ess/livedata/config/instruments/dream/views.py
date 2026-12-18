@@ -206,11 +206,11 @@ def _gather(da: sc.DataArray, positions: np.ndarray) -> sc.DataArray:
     def take(var: sc.Variable) -> sc.Variable:
         if dim not in var.dims:
             return var
-        if var.dims != (dim,) or var.bins is not None or var.variances is not None:
+        if var.dims != (dim,) or var.is_binned or var.variances is not None:
             return var[dim, positions]
         return sc.array(dims=[dim], values=var.values[positions], unit=var.unit)
 
-    if da.bins is None:
+    if not da.is_binned:
         data = take(da.data)
     else:
         constituents = da.bins.constituents

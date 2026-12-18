@@ -85,7 +85,7 @@ class TestGeometricProjector:
         projector = GeometricProjector(coords, edges)
         result = projector.project_events(data)
 
-        assert result.bins is not None
+        assert result.is_binned
         assert 'screen_x' in result.dims
         assert 'screen_y' in result.dims
         assert result.sizes['screen_x'] == screen_shape[0]

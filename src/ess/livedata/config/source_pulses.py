@@ -140,7 +140,7 @@ def resolve_toa_edges(edges: sc.Variable, data: sc.DataArray) -> sc.Variable:
         return edges
     period = (
         sc.scalar(TICK_NS, unit='ns')
-        if data.bins is None
+        if not data.is_binned
         else data.coords[SOURCE_PERIOD_COORD]
     )
     return (edges * period).to(unit='ms')
