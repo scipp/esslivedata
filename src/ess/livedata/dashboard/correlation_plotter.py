@@ -378,6 +378,7 @@ class CorrelationHistogram1dPlotter(CorrelationHistogramPlotter):
         renderer = LinePlotter.from_display_params(
             params,
             normalize_per_detector_pixel=params.normalization.per_detector_pixel,
+            normalize_per_unit_area=params.normalization.per_unit_area,
         )
         super().__init__(
             axes=axes, normalize=params.normalization.per_second, renderer=renderer
@@ -411,6 +412,7 @@ class CorrelationHistogram2dPlotter(CorrelationHistogramPlotter):
         renderer = ImagePlotter.from_display_params(
             params,
             normalize_per_detector_pixel=params.normalization.per_detector_pixel,
+            normalize_per_unit_area=params.normalization.per_unit_area,
         )
         super().__init__(
             axes=axes, normalize=params.normalization.per_second, renderer=renderer

@@ -49,18 +49,20 @@ from .roi import (
     precompute_roi_polygon_masks,
     precompute_roi_rectangle_bounds,
     roi_counts_in_range,
-    roi_detector_pixels,
+    roi_detector_size,
     roi_polygon_readback,
     roi_rectangle_readback,
     roi_spectra,
 )
 from .types import (
     CoordinateMode,
+    DepthDims,
     EventCoordName,
     FlipX,
     HistogramBins,
     HistogramSlice,
     LogicalTransform,
+    PixelArea,
     ProjectionType,
     ReductionDim,
     ReverseDims,
@@ -80,7 +82,8 @@ def create_base_workflow(
 
     This creates the core workflow with all providers. The Projector param
     must be set separately via add_geometric_projection or add_logical_projection,
-    and UsePixelWeighting by the caller.
+    and UsePixelWeighting by the caller. PixelArea defaults to None, i.e. weights
+    count detector pixels; set it for logical views weighting by area.
 
     Parameters
     ----------
@@ -123,6 +126,7 @@ def create_base_workflow(
 
     # Add pixel weighting provider
     workflow.insert(compute_pixel_weights)
+    workflow[PixelArea] = PixelArea(None)
 
     # Add histogram and downstream providers (generic providers for both modes).
     # detector_geometry stamps the move-detection coord; file-less sources override
@@ -137,7 +141,7 @@ def create_base_workflow(
     # Add ROI providers (generic provider for both modes)
     workflow.insert(roi_spectra)
     workflow.insert(roi_counts_in_range)
-    workflow.insert(roi_detector_pixels)
+    workflow.insert(roi_detector_size)
     workflow.insert(roi_rectangle_readback)
     workflow.insert(roi_polygon_readback)
     workflow.insert(precompute_roi_rectangle_bounds)
@@ -214,6 +218,7 @@ def add_logical_projection(
     transform: Callable[[sc.DataArray], sc.DataArray] | None = None,
     reduction_dim: str | list[str] | None = None,
     reverse_dims: tuple[str, ...] = (),
+    depth_dims: tuple[str, ...] = (),
 ) -> None:
     """
     Configure the workflow for logical projection.
@@ -231,6 +236,9 @@ def add_logical_projection(
         Dimension(s) to merge events over. None means no reduction.
     reverse_dims:
         Output dimensions whose order is reversed after the reduction.
+    depth_dims:
+        Reduction dims along which pixel weights are averaged, see
+        :data:`DepthDims`.
     """
     # Add logical projector provider
     workflow.insert(make_logical_projector)
@@ -239,3 +247,4 @@ def add_logical_projection(
     workflow[LogicalTransform] = transform
     workflow[ReductionDim] = reduction_dim
     workflow[ReverseDims] = reverse_dims
+    workflow[DepthDims] = depth_dims

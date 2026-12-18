@@ -125,17 +125,27 @@ The naming stack, from the Kafka wire inwards (see ADR 0004 and
 - **Detector pixel** — one detector element as the workflow receives it, i.e.
   one `detector_number`. For detectors downsampled at ingest
   (`config/detector_downsampling.py`, e.g. Timepix3, NMX, BEER) it is a pixel of the
-  downsampled image, not of the physical detector.
+  downsampled image, not of the physical detector. Its area
+  (`Instrument.get_pixel_area`) is then that of the block of physical pixels.
 - **Image pixel** — one bin of a detector-view image (`workflows/detector_view/`).
   Older code says *screen pixel*, *screen bin* or *output pixel*.
-- **Pixel weighting** — dividing each image pixel by the number of detector
-  pixels mapped to it (`PixelWeights`), so the image shows counts per detector
-  pixel. For geometric projections the number is averaged over the
-  position-noise replicas and need not be an integer.
+- **Pixel weighting** — dividing each image pixel by a weight (`PixelWeights`)
+  that follows from the kind of view. Geometric projections divide by the number
+  of detector pixels behind the image pixel, averaged over the position-noise
+  replicas, so the image shows the mean counts per detector pixel. Logical views
+  of detectors with a pixel size (`Instrument.configure_pixel_size`) divide by
+  the total area of those detector pixels, so the image is in counts/mm². Pixels
+  stacked one behind the other along a view's `depth_dims` count once, as their
+  front face. Other logical views have no pixel weighting.
 - **`detector_pixels` coord** — number of detector pixels inside each ROI, with
   dims `(roi,)`, on the per-ROI outputs of a detector view
   (`DETECTOR_PIXELS_COORD` in `config/roi_names.py`). The dashboard can divide
-  by it to show counts per detector pixel.
+  by it to show counts per detector pixel. Carried by views without the
+  `detector_area` coord.
+- **`detector_area` coord** — total area in mm² of the detector pixels inside
+  each ROI, with dims `(roi,)`, on the per-ROI outputs of logical views of
+  detectors with a pixel size (`DETECTOR_AREA_COORD` in `config/roi_names.py`).
+  The dashboard can divide by it to show counts per unit area.
 - **Spectral axis** — the time-of-arrival or wavelength axis along which monitor
   and detector-view workflows histogram events (`SPECTRAL_DIMS` in
   `config/spectral_coords.py`).

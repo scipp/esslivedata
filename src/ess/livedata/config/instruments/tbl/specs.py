@@ -125,6 +125,16 @@ instrument.configure_detector_downsampling(
     resolution=TIMEPIX3_IMAGE_RESOLUTION,
     max_source_resolution=TIMEPIX3_PANEL_RESOLUTION,
 )
+# Pixel size at TIMEPIX3_PANEL_RESOLUTION: the 55 um chip pitch split into 16
+# centroiding subpixels (CODA file x/y_pixel_size).
+instrument.configure_pixel_size(
+    'timepix3', x=sc.scalar(3.4375, unit='um'), y=sc.scalar(3.4375, unit='um')
+)
+# He3 tube pixel size (CODA file x/y_pixel_size).
+for _bank in ('he3_bank_0', 'he3_bank_1'):
+    instrument.configure_pixel_size(
+        _bank, x=sc.scalar(3.21, unit='mm'), y=sc.scalar(12.7, unit='mm')
+    )
 
 instrument.add_logical_view(
     name='tbl_detector_timepix3',

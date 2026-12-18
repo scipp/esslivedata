@@ -2,6 +2,7 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 from __future__ import annotations
 
+import math
 from collections import UserDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -95,9 +96,22 @@ class LogicalViewConfig:
     spectrum_view: SpectrumViewSpec | None = None
     wavelength: bool = False
     reverse: Sequence[str] | Mapping[str, Sequence[str]] = ()
+    depth_dims: tuple[str, ...] = ()
+    #: Whether the view weights by detector area: all its sources have a
+    #: configured pixel size.
+    per_area: bool = False
 
-    def view_config(self) -> ScilineLogicalViewConfig:
-        """Return the detector-view workflow's configuration of this view."""
+    def view_config(
+        self, pixel_area: Callable[[str], sc.Variable | None]
+    ) -> ScilineLogicalViewConfig:
+        """Return the detector-view workflow's configuration of this view.
+
+        Parameters
+        ----------
+        pixel_area:
+            Area of one pixel per source, used if the view has :attr:`per_area`;
+            see :meth:`Instrument.get_pixel_area`.
+        """
         from ess.livedata.workflows.detector_view import (
             LogicalViewConfig as ScilineLogicalViewConfig,
         )
@@ -108,6 +122,8 @@ class LogicalViewConfig:
             roi_support=self.roi_support,
             spectrum_view=self.spectrum_view,
             reverse=self.reverse,
+            depth_dims=self.depth_dims,
+            pixel_area=pixel_area if self.per_area else None,
         )
 
 
@@ -201,6 +217,10 @@ class Instrument:
         field(default_factory=dict)
     )
     _downsampling_cache: dict[str, DetectorDownsampling] = field(default_factory=dict)
+    #: name -> (x, y), as configure_pixel_size
+    _pixel_sizes: dict[str, tuple[sc.Variable, sc.Variable]] = field(
+        default_factory=dict, init=False
+    )
     _nexus_file: str | None = None
     _timeseries_workflow_handle: SpecHandle | None = field(default=None, init=False)
     _wavelength_lut_handle: SpecHandle | None = field(default=None, init=False)
@@ -578,6 +598,83 @@ class Instrument:
             self._downsampling_cache[name] = cached
         return cached
 
+    def configure_pixel_size(
+        self, name: str, *, x: sc.Variable, y: sc.Variable
+    ) -> None:
+        """
+        Declare the physical size of a detector's pixels.
+
+        Logical views over detectors with a pixel size weight their image pixels
+        by detector area, see :meth:`add_logical_view`. Must therefore be called
+        before registering a logical view of the detector.
+
+        The size is a hardware fact, which is why it is stated here rather than
+        read from the geometry file at runtime: the views it determines are
+        registered without the file.
+
+        Parameters
+        ----------
+        name:
+            Name of the detector (must be in ``self.detector_names``).
+        x, y:
+            Pixel size along the two axes, as scalars with a length unit. For the
+            pixels of the declared grid: the ``detector_number`` of the geometry
+            file or of :meth:`configure_detector`, or for an inferred readout (see
+            :meth:`configure_detector_downsampling`) the grid at
+            ``max_source_resolution``.
+        """
+        if name not in self.detector_names:
+            raise ValueError(
+                f"Detector {name} not in declared detector_names. "
+                f"Available detectors: {self.detector_names}"
+            )
+        for size in (x, y):
+            if (
+                size.ndim != 0
+                or size.unit is None
+                or size.unit.to_dict().get('powers') != {'m': 1}
+                or not size.value > 0
+            ):
+                raise ValueError(
+                    f"Pixel size of {name} must be a positive scalar length, "
+                    f"got {size}."
+                )
+        if covering := [
+            view.name for view in self._logical_views if name in view.source_names
+        ]:
+            raise ValueError(
+                f"Configure the pixel size of {name} before registering logical "
+                f"views of it: {covering} are registered already and do not weight "
+                "by area."
+            )
+        self._pixel_sizes[name] = (x, y)
+
+    def get_pixel_area(self, name: str) -> sc.Variable | None:
+        """
+        Area of one pixel of the grid :meth:`get_detector_number` returns.
+
+        For a detector downsampled at ingest, the area of one pixel of the
+        downsampled grid: the configured pixel covers the largest grid the
+        detector can stream, and downsampling preserves the total area.
+
+        Parameters
+        ----------
+        name:
+            Name of the detector.
+
+        Returns
+        -------
+        :
+            Area in mm², or None if no pixel size is configured.
+        """
+        if (size := self._pixel_sizes.get(name)) is None:
+            return None
+        x, y = size
+        area = (x * y).to(unit='mm**2', dtype='float64')
+        if (downsampling := self.get_downsampling(name)) is not None:
+            area *= math.prod(downsampling.max_source_shape) / downsampling.grid.size
+        return area
+
     def configure_detector(
         self,
         name: str,
@@ -709,6 +806,7 @@ class Instrument:
         spectrum_view: SpectrumViewSpec | None = None,
         params: type[pydantic.BaseModel] | None = None,
         device_outputs: dict[str, str] | None = None,
+        _per_area: bool = False,
     ) -> SpecHandle:
         """
         Register a detector-view spec, deriving its params and outputs models.
@@ -764,6 +862,11 @@ class Instrument:
             are the bank's devices; pass
             :data:`~ess.livedata.config.device_contract.COUNTS_TOTAL_DEVICE`
             alone for the total only.
+        _per_area:
+            Whether the ROI outputs carry the detector area (``detector_area``)
+            in place of the number of detector pixels (``detector_pixels``).
+            Private to :meth:`add_logical_view`, which sets it for views weighting
+            by area; geometric projections always count detector pixels.
 
         Returns
         -------
@@ -792,6 +895,7 @@ class Instrument:
                 output_ndim,
                 output_template=output_template,
                 roi_support=roi_support,
+                per_area=_per_area,
                 spectrum_view=spectrum_view,
             ),
             device_outputs=device_outputs,
@@ -812,6 +916,7 @@ class Instrument:
         output_template: sc.DataArray | None = None,
         reduction_dim: str | list[str] | None = None,
         reverse: Sequence[str] | Mapping[str, Sequence[str]] = (),
+        depth_dims: Sequence[str] = (),
         spectrum_view: SpectrumViewSpec | None = None,
         device_outputs: dict[str, str] | None = None,
         wavelength: bool = False,
@@ -831,6 +936,15 @@ class Instrument:
         files often number pixels from the top or from +x, so check each axis
         against the file's pixel positions (``tests/helpers/logical_view.py``)
         and fix directions with ``reverse``, not in ``transform``.
+
+        If its sources have a pixel size (:meth:`configure_pixel_size`), the view
+        weights by detector area: pixel weighting divides each image pixel by the
+        total area of the detector pixels behind it, giving counts/mm², and the
+        ROI outputs carry that area as the ``detector_area`` coord. Otherwise its
+        images are not weighted, since every image pixel has the same number of
+        detector pixels behind it, and the ROI outputs carry the number of
+        detector pixels as the ``detector_pixels`` coord. Either all sources of a
+        view have a pixel size or none.
 
         Parameters
         ----------
@@ -853,6 +967,11 @@ class Instrument:
             to dims for sources that differ. It costs only the output's bin
             indices per batch, while reversing in ``transform`` would cost every
             input pixel's.
+        depth_dims:
+            Reduction dims along which the detector's pixels lie one behind the
+            other, as seen from the sample, such as stacked detection planes. A
+            view weighting by area counts the front face of such a stack once,
+            so its images are counts per mm² of detector face.
         wavelength:
             Offer wavelength mode in addition to TOA. The view then takes its
             pixels, and their positions, from the instrument's geometry file
@@ -878,6 +997,24 @@ class Instrument:
                 f"Logical view '{name}' reverses dims for unknown sources "
                 f"{sorted(unknown)}; its sources are {list(source_names)}."
             )
+        reduced = (
+            {reduction_dim}
+            if isinstance(reduction_dim, str)
+            else set(reduction_dim or ())
+        )
+        if unreduced := set(depth_dims) - reduced:
+            raise ValueError(
+                f"Logical view '{name}' has depth dims {sorted(unreduced)} that are "
+                f"not among its reduction dims {sorted(reduced)}."
+            )
+        sized = [source for source in source_names if source in self._pixel_sizes]
+        if sized and len(sized) != len(source_names):
+            raise ValueError(
+                f"Logical view '{name}' mixes sources with a pixel size {sized} "
+                "and without. Its image and ROI outputs would be in counts/mm² for "
+                "some sources and unweighted for others."
+            )
+        per_area = bool(sized)
         # Without ``wavelength`` a view runs on ``InstrumentDetectorSource``,
         # which carries no geometry, so there is no Ltotal to index a wavelength
         # lookup table with. Offering the mode would fail at job start.
@@ -895,8 +1032,10 @@ class Instrument:
             params=make_detector_view_params(
                 spectrum_view=spectrum_view,
                 base=DetectorViewParams if wavelength else TOAOnlyDetectorViewParams,
+                pixel_weighting=per_area,
             ),
             device_outputs=device_outputs,
+            _per_area=per_area,
         )
         self._logical_view_handles[name] = handle
         self._logical_views.append(
@@ -912,6 +1051,8 @@ class Instrument:
                 spectrum_view=spectrum_view,
                 wavelength=wavelength,
                 reverse=reverse,
+                depth_dims=tuple(depth_dims),
+                per_area=per_area,
             )
         )
         return handle
@@ -1047,7 +1188,9 @@ class Instrument:
 
             for config in self._logical_views:
                 handle = self._logical_view_handles[config.name]
-                view_config = config.view_config()
+                # get_pixel_area resolves downsampling, so it is called when a
+                # workflow is created, after the detector numbers have loaded.
+                view_config = config.view_config(pixel_area=self.get_pixel_area)
                 factory = DetectorViewFactory(
                     data_source=(
                         NeXusDetectorSource(self.nexus_file)

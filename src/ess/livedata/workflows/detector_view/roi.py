@@ -13,7 +13,7 @@ import numpy as np
 import scipp as sc
 
 from ess.livedata.config import models
-from ess.livedata.config.roi_names import DETECTOR_PIXELS_COORD
+from ess.livedata.config.roi_names import DETECTOR_AREA_COORD, DETECTOR_PIXELS_COORD
 
 from ..spectral_range import select_spectral_range
 from .types import (
@@ -22,7 +22,7 @@ from .types import (
     HistogramSlice,
     PixelWeights,
     ROICountsInRange,
-    ROIDetectorPixels,
+    ROIDetectorSize,
     ROIPolygonMasks,
     ROIPolygonReadback,
     ROIPolygonRequest,
@@ -260,7 +260,7 @@ def _sum_over_rois(
 
 def roi_spectra(
     histogram: AccumulatedHistogram[AccumulationMode],
-    detector_pixels: ROIDetectorPixels,
+    detector_size: ROIDetectorSize,
     rectangle_bounds: ROIRectangleBounds,
     polygon_masks: ROIPolygonMasks,
 ) -> ROISpectra[AccumulationMode]:
@@ -272,15 +272,16 @@ def roi_spectra(
     - ROISpectra[Cumulative]: Extracted from cumulative histogram
     - ROISpectra[Current]: Extracted from current window histogram
 
-    The spectra carry the number of detector pixels in each ROI as the
-    ``detector_pixels`` coord, so they can be shown as counts per detector pixel.
+    The spectra carry the size of each ROI as a coord, the number of detector
+    pixels (``detector_pixels``) or their total area (``detector_area``), so they
+    can be shown as counts per detector pixel or per unit area.
 
     Parameters
     ----------
     histogram:
         Histogram with screen dims and spectral dim.
-    detector_pixels:
-        Number of detector pixels per ROI.
+    detector_size:
+        Size of each ROI, named after its coord.
     rectangle_bounds:
         Precomputed bounds for rectangle ROIs.
     polygon_masks:
@@ -292,34 +293,35 @@ def roi_spectra(
         ROI spectra with dims (roi, spectral).
     """
     spectra = _sum_over_rois(histogram, rectangle_bounds, polygon_masks)
-    if not sc.identical(spectra.coords['roi'], detector_pixels.coords['roi']):
+    if not sc.identical(spectra.coords['roi'], detector_size.coords['roi']):
         raise ValueError(
-            f"ROI spectra and detector pixel counts disagree on the ROIs: "
+            f"ROI spectra and ROI sizes disagree on the ROIs: "
             f"{spectra.coords['roi'].values} vs "
-            f"{detector_pixels.coords['roi'].values}"
+            f"{detector_size.coords['roi'].values}"
         )
-    spectra.coords[DETECTOR_PIXELS_COORD] = detector_pixels.data
+    spectra.coords[detector_size.name] = detector_size.data
     return ROISpectra[AccumulationMode](spectra)
 
 
-def roi_detector_pixels(
+def roi_detector_size(
     weights: PixelWeights,
     rectangle_bounds: ROIRectangleBounds,
     polygon_masks: ROIPolygonMasks,
-) -> ROIDetectorPixels:
+) -> ROIDetectorSize:
     """
-    Count the detector pixels inside each ROI.
+    Size of each ROI: the number of detector pixels inside it, or their area.
 
-    Sums the pixel weights (detector pixels per image pixel) over each ROI, with
-    the same image-pixel selection as the ROI spectra. Image pixels without
-    detector pixels contribute nothing. For geometric projections the weights
-    are averaged over the position-noise replicas, so the count need not be an
-    integer.
+    Sums the pixel weights over each ROI, with the same image-pixel selection as
+    the ROI spectra. Image pixels without detector pixels contribute nothing.
+    Weights with an area unit give the area, named ``detector_area``;
+    dimensionless weights count detector pixels, named ``detector_pixels``. For
+    geometric projections the counts are averaged over the position-noise
+    replicas, so they need not be integers.
 
     Parameters
     ----------
     weights:
-        Number of detector pixels per image pixel.
+        Weight of each image pixel, see :data:`PixelWeights`.
     rectangle_bounds:
         Precomputed bounds for rectangle ROIs.
     polygon_masks:
@@ -328,11 +330,21 @@ def roi_detector_pixels(
     Returns
     -------
     :
-        Detector pixel count per ROI with dims (roi,), as float64.
+        Size per ROI with dims (roi,), as float64, named ``detector_area`` (in
+        mm²) or ``detector_pixels``: the coord it becomes on the ROI outputs.
     """
-    return ROIDetectorPixels(
-        _sum_over_rois(weights.to(dtype='float64'), rectangle_bounds, polygon_masks)
-    )
+    if weights.unit == 'dimensionless':
+        name = DETECTOR_PIXELS_COORD
+    elif weights.unit == 'mm**2':
+        name = DETECTOR_AREA_COORD
+    else:
+        raise ValueError(
+            f"Pixel weights must count detector pixels or be areas in mm², "
+            f"got unit {weights.unit}."
+        )
+    size = _sum_over_rois(weights.to(dtype='float64'), rectangle_bounds, polygon_masks)
+    size.name = name
+    return ROIDetectorSize(size)
 
 
 def roi_counts_in_range(
@@ -354,8 +366,8 @@ def roi_counts_in_range(
     Returns
     -------
     :
-        Counts per ROI with dims (roi,), with the ``detector_pixels`` coord of the
-        spectra and the summed spectral interval as coords (see
+        Counts per ROI with dims (roi,), with the ROI size coord of the spectra
+        and the summed spectral interval as coords (see
         :func:`~ess.livedata.workflows.spectral_range.select_spectral_range`).
     """
     in_range = select_spectral_range(spectra, histogram_slice)

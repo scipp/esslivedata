@@ -4,6 +4,8 @@
 NMX instrument spec registration.
 """
 
+import scipp as sc
+
 from ess.livedata.config import (
     Instrument,
     filter_authorized_streams,
@@ -55,6 +57,10 @@ for _panel in detector_names:
     instrument.configure_detector_downsampling(
         _panel,
         resolution={'x': PANEL_IMAGE_RESOLUTION, 'y': PANEL_IMAGE_RESOLUTION},
+    )
+    # Readout pixel size (CODA file x/y_pixel_size).
+    instrument.configure_pixel_size(
+        _panel, x=sc.scalar(0.4, unit='mm'), y=sc.scalar(0.4, unit='mm')
     )
 
 # Register detector view spec for the panel_xy view

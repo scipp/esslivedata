@@ -19,7 +19,17 @@ DETECTOR_PIXELS_COORD = "detector_pixels"
 """Coord on per-ROI detector-view outputs: number of detector pixels in each ROI.
 
 Dims ``(roi,)``, float64. Dividing an ROI output by it gives counts per detector
-pixel.
+pixel. Carried by views that do not carry :data:`DETECTOR_AREA_COORD`.
+"""
+
+DETECTOR_AREA_COORD = "detector_area"
+"""Coord on per-ROI detector-view outputs: total area of the detector pixels in
+each ROI.
+
+Dims ``(roi,)``, float64, in mm². Dividing an ROI output by it gives counts per
+unit area. Carried in place of :data:`DETECTOR_PIXELS_COORD` by logical views of
+detectors with a configured pixel size
+(:meth:`~ess.livedata.config.instrument.Instrument.configure_pixel_size`).
 """
 
 

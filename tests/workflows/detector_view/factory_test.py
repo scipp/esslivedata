@@ -15,7 +15,10 @@ from ess.livedata.workflows.detector_view.types import (
     GeometricViewConfig,
     LogicalViewConfig,
 )
-from ess.livedata.workflows.detector_view_specs import DetectorViewParams
+from ess.livedata.workflows.detector_view_specs import (
+    DetectorViewParamsBase,
+    make_detector_view_params,
+)
 
 from .utils import make_fake_detector_number, make_fake_nexus_detector_data
 
@@ -74,18 +77,14 @@ class TestDetectorViewScilineFactory:
         assert isinstance(factory._get_config('source_b'), GeometricViewConfig)
 
 
-@pytest.mark.parametrize(
-    ('reduction_dim', 'image_sizes', 'pixels_per_image_pixel'),
-    [(None, {'y': 4, 'x': 4}, 1), ('y', {'x': 4}, 4)],
-)
-@pytest.mark.parametrize('enabled', [True, False])
-def test_logical_view_image_with_pixel_weighting(
+def _logical_image(
+    *,
     reduction_dim: str | None,
-    image_sizes: dict[str, int],
-    pixels_per_image_pixel: int,
-    enabled: bool,
-) -> None:
-    n_events_per_pixel = 10
+    pixel_area: sc.Variable | None,
+    params: DetectorViewParamsBase,
+    n_events_per_pixel: int = 10,
+) -> sc.DataArray:
+    """Cumulative image of a logical view of a 4x4 detector."""
 
     def transform(da: sc.DataArray, source_name: str) -> sc.DataArray:
         return da.fold(dim='detector_number', sizes={'y': 4, 'x': 4})
@@ -93,23 +92,95 @@ def test_logical_view_image_with_pixel_weighting(
     factory = DetectorViewFactory(
         data_source=DetectorNumberSource(make_fake_detector_number(4, 4)),
         view_config=LogicalViewConfig(
-            transform=transform, reduction_dim=reduction_dim, roi_support=False
+            transform=transform,
+            reduction_dim=reduction_dim,
+            roi_support=False,
+            pixel_area=None if pixel_area is None else lambda _: pixel_area,
         ),
     )
-    params = DetectorViewParams(pixel_weighting=PixelWeighting(enabled=enabled))
     workflow = factory.make_workflow('detector', params=params)
     workflow.build()
     events = make_fake_nexus_detector_data(
         y_size=4, x_size=4, n_events_per_pixel=n_events_per_pixel
     )
+    events.bins.unit = 'counts'
     workflow.accumulate(
         {'detector': RawDetector[SampleRun](events)},
         start_time=Timestamp.from_ns(1000),
         end_time=Timestamp.from_ns(2000),
     )
+    return workflow.finalize()['cumulative']
 
-    image = workflow.finalize()['cumulative']
+
+@pytest.mark.parametrize(
+    ('reduction_dim', 'image_sizes', 'pixels_per_image_pixel'),
+    [(None, {'y': 4, 'x': 4}, 1), ('y', {'x': 4}, 4)],
+)
+@pytest.mark.parametrize('enabled', [True, False])
+def test_logical_view_with_pixel_area_weights_image_by_detector_area(
+    reduction_dim: str | None,
+    image_sizes: dict[str, int],
+    pixels_per_image_pixel: int,
+    enabled: bool,
+) -> None:
+    params = make_detector_view_params()(
+        pixel_weighting=PixelWeighting(enabled=enabled)
+    )
+
+    image = _logical_image(
+        reduction_dim=reduction_dim,
+        pixel_area=sc.scalar(0.5, unit='mm**2'),
+        params=params,
+    )
 
     assert image.sizes == image_sizes
-    expected = n_events_per_pixel * (1 if enabled else pixels_per_image_pixel)
-    np.testing.assert_array_equal(image.values, expected)
+    counts = 10 * pixels_per_image_pixel
+    if enabled:
+        assert image.unit == 'counts/mm**2'
+        np.testing.assert_array_equal(
+            image.values, counts / (pixels_per_image_pixel * 0.5)
+        )
+    else:
+        assert image.unit == 'counts'
+        np.testing.assert_array_equal(image.values, counts)
+
+
+@pytest.mark.parametrize('reduction_dim', [None, 'y'])
+def test_logical_view_without_pixel_area_sums_counts(
+    reduction_dim: str | None,
+) -> None:
+    params = make_detector_view_params(pixel_weighting=False)()
+
+    image = _logical_image(reduction_dim=reduction_dim, pixel_area=None, params=params)
+
+    assert image.unit == 'counts'
+    np.testing.assert_array_equal(image.values, 10 if reduction_dim is None else 40)
+
+
+def test_logical_view_weighting_by_area_requires_a_pixel_area_per_source() -> None:
+    factory = DetectorViewFactory(
+        data_source=DetectorNumberSource(make_fake_detector_number(4, 4)),
+        view_config=LogicalViewConfig(pixel_area=lambda _: None),
+    )
+    with pytest.raises(ValueError, match='has no pixel size'):
+        factory.make_workflow('detector', params=make_detector_view_params()())
+
+
+@pytest.mark.parametrize(
+    'view_config',
+    [
+        GeometricViewConfig(projection_type='xy_plane', resolution={'x': 4, 'y': 4}),
+        LogicalViewConfig(pixel_area=lambda _: sc.scalar(1.0, unit='mm**2')),
+    ],
+    ids=['geometric', 'logical-per-area'],
+)
+def test_weighted_view_rejects_params_without_pixel_weighting(
+    view_config: GeometricViewConfig | LogicalViewConfig,
+) -> None:
+    factory = DetectorViewFactory(
+        data_source=DetectorNumberSource(make_fake_detector_number(4, 4)),
+        view_config=view_config,
+    )
+    params = make_detector_view_params(pixel_weighting=False)()
+    with pytest.raises(TypeError, match='pixel weighting'):
+        factory.make_workflow('detector', params=params)

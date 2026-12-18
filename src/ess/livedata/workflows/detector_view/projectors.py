@@ -28,6 +28,7 @@ from ess.reduce.live.raw import (
 )
 
 from .types import (
+    DepthDims,
     FlipX,
     LogicalTransform,
     ProjectionType,
@@ -226,6 +227,12 @@ class LogicalProjector:
     reverse_dims:
         Output dimensions whose order is reversed. They must not carry a dimension
         coord, since reversing would then only reorder the coord, not the image.
+    depth_dims:
+        Reduction dims along which detector pixels lie one behind the other, as
+        seen from the sample. :meth:`compute_weights` averages along them instead
+        of summing, so that pixels sharing one front face count once. Must be a
+        subset of ``reduction_dim``, as validated by
+        :meth:`~ess.livedata.config.instrument.Instrument.add_logical_view`.
     """
 
     def __init__(
@@ -234,19 +241,24 @@ class LogicalProjector:
         transform: Callable[[sc.DataArray], sc.DataArray] | None,
         reduction_dim: str | list[str] | None,
         reverse_dims: tuple[str, ...] = (),
+        depth_dims: tuple[str, ...] = (),
     ) -> None:
         self._transform = transform
         self._reduction_dim = reduction_dim
         self._reverse_dims = reverse_dims
+        self._depth_dims = depth_dims
+
+    def _dims_to_reduce(self) -> list[str]:
+        """The reduction dims as a list, empty without reduction."""
+        if self._reduction_dim is None:
+            return []
+        if isinstance(self._reduction_dim, str):
+            return [self._reduction_dim]
+        return list(self._reduction_dim)
 
     def _get_output_dims(self, all_dims: tuple[str, ...]) -> list[str]:
         """Determine output dimensions after reduction."""
-        if self._reduction_dim is None:
-            dims_to_reduce: set[str] = set()
-        elif isinstance(self._reduction_dim, str):
-            dims_to_reduce = {self._reduction_dim}
-        else:
-            dims_to_reduce = set(self._reduction_dim)
+        dims_to_reduce = set(self._dims_to_reduce())
         return [d for d in all_dims if d not in dims_to_reduce]
 
     def get_screen_metadata(self, empty_detector: sc.DataArray) -> ScreenMetadata:
@@ -308,48 +320,51 @@ class LogicalProjector:
         result = events if self._transform is None else self._transform(events)
 
         # Merge events along reduction dimensions (if any)
-        if self._reduction_dim is not None:
-            dims_to_reduce = (
-                [self._reduction_dim]
-                if isinstance(self._reduction_dim, str)
-                else list(self._reduction_dim)
-            )
+        if dims_to_reduce := self._dims_to_reduce():
             result = result.bins.concat(dims_to_reduce)
 
         return _reverse(result, self._reverse_dims)
 
-    def compute_weights(self, empty_detector: sc.DataArray) -> sc.DataArray:
+    def compute_weights(
+        self, empty_detector: sc.DataArray, pixel_area: sc.Variable | None = None
+    ) -> sc.DataArray:
         """
         Compute pixel weights for logical projection.
 
-        Returns the number of detector pixels contributing to each output pixel.
-        For logical views without reduction, this is 1 everywhere. With reduction,
-        it equals the number of pixels summed over.
+        Projects one value per detector pixel through the view, summing over the
+        reduction dims: the pixel area if given, else 1. Without reduction the
+        weights are therefore uniform; with reduction they are the number of
+        detector pixels, or their total area, summed into each output pixel.
+        Along depth dims the values are averaged instead, so a stack of pixels
+        one behind the other counts as its front face.
 
         Parameters
         ----------
         empty_detector:
             Detector structure without events (used to determine input shape).
+        pixel_area:
+            Area of one detector pixel, or None to count detector pixels.
 
         Returns
         -------
         :
-            Array with shape matching output dimensions, containing the
-            number of detector pixels per output pixel.
+            Array with shape matching output dimensions: the total area in mm² of
+            the detector pixels behind each output pixel, or their number
+            (dimensionless) without ``pixel_area``.
         """
-        ones = sc.DataArray(
-            sc.ones(sizes=empty_detector.sizes, dtype='float32', unit='dimensionless')
+        per_pixel = (
+            sc.scalar(1.0, dtype='float32', unit='dimensionless')
+            if pixel_area is None
+            else pixel_area.to(unit='mm**2', dtype='float32')
         )
+        weights = sc.DataArray(per_pixel.broadcast(sizes=empty_detector.sizes).copy())
         if self._transform is not None:
-            ones = self._transform(ones)
-        if self._reduction_dim is not None:
-            dims_to_reduce = (
-                [self._reduction_dim]
-                if isinstance(self._reduction_dim, str)
-                else list(self._reduction_dim)
-            )
-            ones = ones.sum(dims_to_reduce)
-        return _reverse(ones, self._reverse_dims)
+            weights = self._transform(weights)
+        for dim in self._depth_dims:
+            weights = weights.mean(dim)
+        if summed := [d for d in self._dims_to_reduce() if d not in self._depth_dims]:
+            weights = weights.sum(summed)
+        return _reverse(weights, self._reverse_dims)
 
 
 def _reverse(da: sc.DataArray, dims: tuple[str, ...]) -> sc.DataArray:
@@ -447,6 +462,7 @@ def make_logical_projector(
     transform: LogicalTransform,
     reduction_dim: ReductionDim,
     reverse_dims: ReverseDims,
+    depth_dims: DepthDims,
 ) -> Projector:
     """
     Sciline provider: Create a logical projector.
@@ -459,6 +475,8 @@ def make_logical_projector(
         Dimension(s) to merge events over. None means no reduction.
     reverse_dims:
         Output dimensions whose order is reversed.
+    depth_dims:
+        Reduction dims along which pixel weights are averaged.
 
     Returns
     -------
@@ -466,5 +484,8 @@ def make_logical_projector(
         Projector configured for the specified logical transform.
     """
     return LogicalProjector(
-        transform=transform, reduction_dim=reduction_dim, reverse_dims=reverse_dims
+        transform=transform,
+        reduction_dim=reduction_dim,
+        reverse_dims=reverse_dims,
+        depth_dims=depth_dims,
     )

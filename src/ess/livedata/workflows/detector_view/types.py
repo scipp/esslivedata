@@ -121,6 +121,15 @@ class LogicalViewConfig:
     reverse:
         Output dimensions whose order is reversed after the reduction, for all
         sources, or per source name (sources not listed are not reversed).
+    depth_dims:
+        Reduction dims along which detector pixels lie one behind the other, see
+        :data:`DepthDims`.
+    pixel_area:
+        Returns the area of one pixel of a source's ``detector_number`` grid, for
+        views that weight image pixels by detector area (see :data:`PixelArea`).
+        None for views that count detector pixels instead. Called when the
+        workflow is created, so that the grid can be resolved after the
+        instrument has loaded its geometry.
     """
 
     transform: Callable[[sc.DataArray, str], sc.DataArray] | None = None
@@ -128,6 +137,8 @@ class LogicalViewConfig:
     roi_support: bool = True
     spectrum_view: SpectrumViewSpec | None = None
     reverse: Sequence[str] | Mapping[str, Sequence[str]] = ()
+    depth_dims: tuple[str, ...] = ()
+    pixel_area: Callable[[str], sc.Variable | None] | None = None
 
     def reverse_dims(self, source_name: str) -> tuple[str, ...]:
         """Return the output dimensions reversed for ``source_name``."""
@@ -163,6 +174,11 @@ ReductionDim = NewType('ReductionDim', str | list[str] | None)
 
 ReverseDims = NewType('ReverseDims', tuple[str, ...])
 """Output dimensions of a logical view whose order is reversed after reduction."""
+
+DepthDims = NewType('DepthDims', tuple[str, ...])
+"""Reduction dims of a logical view along which detector pixels lie one behind the
+other, as seen from the sample. Their pixels share one front face, so pixel
+weights are averaged along them instead of summed."""
 
 # Projection type for geometric views
 ProjectionType = NewType(
@@ -299,16 +315,31 @@ class CountsInRange(
 
 
 # Pixel weighting types
-PixelWeights = NewType('PixelWeights', sc.DataArray)
-"""Weights for normalizing screen pixels by detector pixel contribution.
+PixelArea = NewType('PixelArea', sc.Variable | None)
+"""Area of one detector pixel, or None.
 
-2D array with shape matching screen dimensions. Each value represents the
-number of detector pixels contributing to that screen pixel, used as divisor
-when pixel weighting is enabled.
+Set for logical views of detectors with a known pixel size: their
+:data:`PixelWeights` are then detector areas and their ROI outputs carry the
+``detector_area`` coord. None for all other views, whose weights count detector
+pixels. Geometric projections always count pixels, since their weights correct
+the uneven number of detector pixels per image pixel that the projection
+produces.
+"""
+
+PixelWeights = NewType('PixelWeights', sc.DataArray)
+"""Weight of each image pixel, used as divisor when pixel weighting is enabled.
+
+Array with the dims of the image. For geometric projections, the number of
+detector pixels per image pixel, averaged over the position-noise replicas, so
+the weighted image is the mean over the detector pixels behind each image pixel.
+For logical views with a :data:`PixelArea`, the total area in mm² of the
+detector pixels behind each image pixel, so the weighted image is in counts/mm².
+For other logical views, the number of detector pixels per image pixel, used
+only for the ROI outputs: their images are never weighted.
 """
 
 UsePixelWeighting = NewType('UsePixelWeighting', bool)
-"""Whether to apply pixel weighting to output images."""
+"""Whether to divide output images by :data:`PixelWeights`."""
 
 # ROI configuration types (context keys - updated less frequently than events)
 ROIRectangleRequest = NewType('ROIRectangleRequest', sc.DataArray)
@@ -332,8 +363,8 @@ class ROISpectra(
 ):
     """ROI spectra parametrized by accumulation mode.
 
-    Spectra for ROIs with dims (roi, spectral_dim), with the number of detector
-    pixels in each ROI as the ``detector_pixels`` coord.
+    Spectra for ROIs with dims (roi, spectral_dim), with the size of each ROI as
+    a coord, see :data:`ROIDetectorSize`.
 
     - ROISpectra[Cumulative]: Extracted from cumulative histogram
     - ROISpectra[Current]: Extracted from current window histogram
@@ -346,13 +377,18 @@ class ROICountsInRange(
 ):
     """Counts summed over each ROI and over the active range filter.
 
-    Parametrized by accumulation mode. Dims (roi,), with the ``detector_pixels``
-    coord of the ROI spectra.
+    Parametrized by accumulation mode. Dims (roi,), with the ROI size coord of
+    the ROI spectra.
     """
 
 
-ROIDetectorPixels = NewType('ROIDetectorPixels', sc.DataArray)
-"""Number of detector pixels inside each ROI, with dims (roi,)."""
+ROIDetectorSize = NewType('ROIDetectorSize', sc.DataArray)
+"""Size of each ROI, with dims (roi,), named after the coord it becomes.
+
+The total area of the detector pixels inside each ROI, named ``detector_area``,
+for views with a :data:`PixelArea`. Otherwise the number of detector pixels
+inside each ROI, named ``detector_pixels``.
+"""
 
 
 ROIRectangleBounds = NewType('ROIRectangleBounds', dict)

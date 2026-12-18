@@ -4,6 +4,8 @@
 ODIN instrument spec registration.
 """
 
+import scipp as sc
+
 from ess.livedata.config import (
     Instrument,
     filter_authorized_streams,
@@ -72,6 +74,11 @@ instrument.configure_detector_downsampling(
     'timepix3',
     resolution=TIMEPIX3_IMAGE_RESOLUTION,
     max_source_resolution=TIMEPIX3_PANEL_RESOLUTION,
+)
+# Pixel size at TIMEPIX3_PANEL_RESOLUTION: the 55 um chip pitch split into 16
+# centroiding subpixels (CODA file x/y_pixel_size).
+instrument.configure_pixel_size(
+    'timepix3', x=sc.scalar(3.4375, unit='um'), y=sc.scalar(3.4375, unit='um')
 )
 
 # Detector view spec registration (with ROI support)

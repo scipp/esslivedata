@@ -8,14 +8,9 @@ from pydantic import ValidationError
 from ess.livedata.config import models
 
 
-def test_weighting_method_values():
-    assert models.WeightingMethod.PIXEL_NUMBER == "pixel_number"
-
-
 def test_pixel_weighting_defaults():
     weight = models.PixelWeighting()
     assert weight.enabled
-    assert weight.method == models.WeightingMethod.PIXEL_NUMBER
 
 
 def test_pixel_weighting_custom():
@@ -23,9 +18,11 @@ def test_pixel_weighting_custom():
     assert not weight.enabled
 
 
-def test_pixel_weighting_invalid_method():
-    with pytest.raises(ValidationError):
-        models.PixelWeighting(method="invalid")
+def test_pixel_weighting_loads_saved_config_with_weighting_method():
+    weight = models.PixelWeighting.model_validate(
+        {'enabled': False, 'method': 'pixel_number'}
+    )
+    assert weight == models.PixelWeighting(enabled=False)
 
 
 def test_update_every_defaults():

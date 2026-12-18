@@ -23,7 +23,7 @@ from bokeh.palettes import Viridis256
 from holoviews.core.util import range_pad
 from holoviews.plotting.util import get_axis_padding
 
-from ess.livedata.config.roi_names import DETECTOR_PIXELS_COORD
+from ess.livedata.config.roi_names import DETECTOR_AREA_COORD, DETECTOR_PIXELS_COORD
 from ess.livedata.config.spectral_coords import (
     SPECTRAL_DIMS,
     SPECTRAL_RANGE_HIGH_COORD,
@@ -34,6 +34,7 @@ from ess.livedata.config.workflow_spec import DataKey
 from ess.livedata.core.timestamp import Timestamp
 
 from .data_roles import PRIMARY
+from .extractors import is_event_count
 from .facility_time import facility_time_hook, format_facility_time
 from .frame_aspect import make_frame_aspect_opts
 from .image_hover import index_axis_hover_spec, make_hover_hook
@@ -362,14 +363,28 @@ def _fit_y_to_window(
     return fitted
 
 
+_READABLE_UNITS = {
+    sc.Unit('counts/mm**2'): 'counts/mm²',
+    sc.Unit('counts/mm**2/s'): 'counts/mm²/s',
+}
+
+
+def _unit_label(unit: sc.Unit) -> str:
+    """Label of ``unit``, readable for the units of images weighted by area.
+
+    scipp prints counts/mm²/s in SI base form, as ``Mcounts*m^-2*s^-1``.
+    """
+    return _READABLE_UNITS.get(unit, str(unit))
+
+
 def _normalize_to_rate(da: sc.DataArray) -> sc.DataArray:
     """Normalize data to rate (per second) using start_time/end_time coords.
 
-    Only applies to data with unit 'counts'. Returns the input unchanged if
-    the unit is not 'counts', the required time coordinates are missing, or
-    the duration is not positive.
+    Only applies to event counts (see :func:`is_event_count`). Returns the input
+    unchanged for other units, if the required time coordinates are missing, or
+    if the duration is not positive.
     """
-    if da.unit != 'counts':
+    if not is_event_count(da.unit):
         return da
     if 'start_time' not in da.coords or 'end_time' not in da.coords:
         return da
@@ -381,25 +396,34 @@ def _normalize_to_rate(da: sc.DataArray) -> sc.DataArray:
     return da / duration_s
 
 
-def _normalize_per_detector_pixel(da: sc.DataArray) -> sc.DataArray:
-    """Divide data by the number of detector pixels each value was summed over.
+def _normalize_per_roi_size(da: sc.DataArray, *, per_area: bool) -> sc.DataArray:
+    """Divide data by the size of the ROI each value was summed over.
 
-    The divisor is the ``detector_pixels`` coord, broadcast along its dims (the
-    ``roi`` dim of per-ROI outputs). An ROI without detector pixels has no counts
-    either, so its values become 0/0 = NaN.
+    The divisor is the ``detector_pixels`` coord, or with ``per_area`` the
+    ``detector_area`` coord in mm², broadcast along its dims (the ``roi`` dim of
+    per-ROI outputs). An ROI without detector pixels has no counts either, so its
+    values become 0/0 = NaN.
 
-    Raises if the coord is missing. The config UI offers the option only for
-    outputs whose template declares the coord, so a missing coord means the data
-    does not match its spec; plotting the data unnormalized under a
-    per-detector-pixel setting would mislabel it.
+    The divisor is the magnitude of the size, so the unit stays ``counts`` and
+    rate normalization still applies. The plotter shows ``pixel`` or ``mm²`` in
+    the value label instead.
+
+    Raises if the coord is missing. The config UI offers each option only for
+    outputs whose template declares its coord, so a missing coord means the data
+    does not match its spec; plotting the data unnormalized under a per-ROI-size
+    setting would mislabel it.
     """
-    pixels = da.coords.get(DETECTOR_PIXELS_COORD)
-    if pixels is None:
+    option, coord, unit = (
+        ('Per Unit Area', DETECTOR_AREA_COORD, 'mm**2')
+        if per_area
+        else ('Per Detector Pixel', DETECTOR_PIXELS_COORD, 'dimensionless')
+    )
+    size = da.coords.get(coord)
+    if size is None:
         raise ValueError(
-            f"'Per Detector Pixel' needs a {DETECTOR_PIXELS_COORD!r} coord, "
-            "which this output does not have."
+            f"'{option}' needs a {coord!r} coord, which this output does not have."
         )
-    return da / pixels
+    return da / (size.to(unit=unit) / sc.scalar(1.0, unit=unit))
 
 
 def _normalize_per_spectral_unit(da: sc.DataArray) -> sc.DataArray:
@@ -796,6 +820,7 @@ class Plotter:
         layout_params: LayoutParams | None = None,
         legend_position: LegendPosition | None = None,
         normalize_per_detector_pixel: bool = False,
+        normalize_per_unit_area: bool = False,
         normalize_per_spectral_unit: bool = False,
         normalize_to_rate: bool = False,
     ):
@@ -813,6 +838,9 @@ class Plotter:
         normalize_per_detector_pixel:
             If True, divide data by its ``detector_pixels`` coord before plotting,
             ahead of any rate normalization.
+        normalize_per_unit_area:
+            If True, divide data by its ``detector_area`` coord before plotting,
+            ahead of any rate normalization.
         normalize_per_spectral_unit:
             If True, divide counts by the width of the time-of-arrival or
             wavelength interval each value was summed over before plotting.
@@ -821,6 +849,7 @@ class Plotter:
             start_time/end_time coordinates before plotting.
         """
         self._normalize_per_detector_pixel = normalize_per_detector_pixel
+        self._normalize_per_unit_area = normalize_per_unit_area
         self._normalize_per_spectral_unit = normalize_per_spectral_unit
         self._normalize_to_rate = normalize_to_rate
         self._legend_position = legend_position
@@ -1073,17 +1102,19 @@ class Plotter:
 
         scipp has no unit for a detector pixel, and prints counts per spectral unit
         in a hard-to-read form, so these normalizations show only in this label:
-        ``pixel`` and the spectral unit go after the numerator, e.g. counts/pixel,
-        counts/µs or counts/pixel/Å/s.
+        ``pixel``, ``mm²`` and the spectral unit go after the numerator, e.g.
+        counts/pixel, counts/µs or counts/pixel/Å/s.
         """
         if da.unit is None:
             return None
         divisors = []
         if self._normalize_per_detector_pixel:
             divisors.append('pixel')
+        if self._normalize_per_unit_area:
+            divisors.append('mm²')
         if self._normalize_per_spectral_unit:
             divisors.append(str(_spectral_unit(da)))
-        numerator, slash, denominator = str(da.unit).partition('/')
+        numerator, slash, denominator = _unit_label(da.unit).partition('/')
         return '/'.join([numerator, *divisors]) + slash + denominator
 
     def _normalize(
@@ -1091,11 +1122,19 @@ class Plotter:
     ) -> dict[DataKey, sc.DataArray]:
         """Apply the configured normalizations.
 
-        Per detector pixel and per spectral unit divide by magnitudes and keep the
-        unit ``counts``, which rate normalization requires.
+        Per detector pixel, per unit area and per spectral unit divide by
+        magnitudes and keep the unit ``counts``, which rate normalization requires.
         """
         if self._normalize_per_detector_pixel:
-            data = {key: _normalize_per_detector_pixel(da) for key, da in data.items()}
+            data = {
+                key: _normalize_per_roi_size(da, per_area=False)
+                for key, da in data.items()
+            }
+        if self._normalize_per_unit_area:
+            data = {
+                key: _normalize_per_roi_size(da, per_area=True)
+                for key, da in data.items()
+            }
         if self._normalize_per_spectral_unit:
             data = {key: _normalize_per_spectral_unit(da) for key, da in data.items()}
         if self._normalize_to_rate:
@@ -1665,6 +1704,7 @@ class LinePlotter(Plotter):
         return cls.from_display_params(
             params,
             normalize_per_detector_pixel=params.normalization.per_detector_pixel,
+            normalize_per_unit_area=params.normalization.per_unit_area,
             normalize_per_spectral_unit=params.normalization.per_spectral_unit,
             normalize_to_rate=params.normalization.per_second,
             **kwargs,
@@ -1994,6 +2034,7 @@ class BarsPlotter(Plotter):
             layout_params=params.layout,
             aspect_params=params.plot_aspect,
             normalize_per_detector_pixel=params.normalization.per_detector_pixel,
+            normalize_per_unit_area=params.normalization.per_unit_area,
             normalize_per_spectral_unit=params.normalization.per_spectral_unit,
             normalize_to_rate=params.normalization.per_second,
         )
@@ -2163,6 +2204,7 @@ class Overlay1DPlotter(LinePlotter):
             params,
             time_as_x=True,
             normalize_per_detector_pixel=params.normalization.per_detector_pixel,
+            normalize_per_unit_area=params.normalization.per_unit_area,
         )
 
     def plot(

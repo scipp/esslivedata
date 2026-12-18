@@ -28,7 +28,10 @@ from ess.livedata.workflows.detector_view.types import (
     ROIPolygonRequest,
     ROIRectangleRequest,
 )
-from ess.livedata.workflows.detector_view_specs import DetectorViewParams
+from ess.livedata.workflows.detector_view_specs import (
+    DetectorViewParams,
+    make_detector_view_params,
+)
 
 from .utils import (
     ROI_CONTEXT_DEFAULTS,
@@ -286,18 +289,22 @@ class TestROISpectraIntegration:
             assert spectra.coords['detector_pixels'].values.tolist() == [4.0]
 
     @pytest.mark.parametrize('pixel_weighting', [False, True])
-    def test_counts_per_detector_pixel_match_pixel_weighted_image_with_reduction(
+    def test_counts_per_unit_area_match_area_weighted_image_with_reduction(
         self, pixel_weighting: bool
     ):
-        # 4 detector pixels are summed into each pixel of the 2x2 image.
+        # 4 detector pixels of 2 mm² are summed into each pixel of the 2x2 image.
         def fold(da: sc.DataArray, source_name: str) -> sc.DataArray:
             return da.fold(dim='detector_number', sizes={'y': 2, 'x': 2, 'z': 4})
 
         factory = DetectorViewFactory(
             data_source=DetectorNumberSource(make_fake_detector_number(4, 4)),
-            view_config=LogicalViewConfig(transform=fold, reduction_dim='z'),
+            view_config=LogicalViewConfig(
+                transform=fold,
+                reduction_dim='z',
+                pixel_area=lambda _: sc.scalar(2.0, unit='mm**2'),
+            ),
         )
-        params = DetectorViewParams(
+        params = make_detector_view_params()(
             pixel_weighting=PixelWeighting(enabled=pixel_weighting)
         )
         workflow = factory.make_workflow('detector', params=params)
@@ -305,6 +312,7 @@ class TestROISpectraIntegration:
         events = make_fake_nexus_detector_data(
             y_size=4, x_size=4, n_events_per_pixel=10
         )
+        events.bins.unit = 'counts'
         roi = RectangleROI(
             x=Interval(min=0, max=1, unit=None), y=Interval(min=0, max=2, unit=None)
         )
@@ -320,11 +328,22 @@ class TestROISpectraIntegration:
         result = workflow.finalize()
 
         # 2 image pixels of 4 detector pixels with 10 events each
-        assert result['roi_counts_in_range_cumulative'].values.tolist() == [80]
         counts = result['roi_counts_in_range_cumulative']
-        assert (counts / counts.coords['detector_pixels']).values.tolist() == [10.0]
-        image_value = 10.0 if pixel_weighting else 40.0
-        assert result['cumulative'].values.tolist() == [[image_value] * 2] * 2
+        assert counts.values.tolist() == [80]
+        assert 'detector_pixels' not in counts.coords
+        assert sc.identical(
+            counts.coords['detector_area'],
+            sc.array(dims=['roi'], values=[16.0], unit='mm**2'),
+        )
+        per_area = counts / counts.coords['detector_area']
+        assert per_area.values.tolist() == [5.0]
+        image = result['cumulative']
+        if pixel_weighting:
+            assert image.unit == 'counts/mm**2'
+            assert image.values.tolist() == [[5.0] * 2] * 2
+        else:
+            assert image.unit == 'counts'
+            assert image.values.tolist() == [[40.0] * 2] * 2
 
     def test_roi_counts_in_range_follow_the_range_filter_like_the_image(self):
         factory = make_test_factory(y_size=4, x_size=4)

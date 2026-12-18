@@ -1022,3 +1022,149 @@ def test_source_pulses_override_is_read_from_the_environment(
     instrument = Instrument(name='with_source_pulses_override')
 
     assert instrument.source_pulses_override.ticks_per_pulse == 14
+
+
+class TestPixelSize:
+    """Pixel sizes, and the per-area weighting of logical views they select."""
+
+    @pytest.fixture
+    def instrument(self) -> Instrument:
+        return Instrument(name='test', detector_names=['det', 'other'])
+
+    @staticmethod
+    def configure(instrument: Instrument, name: str = 'det') -> None:
+        instrument.configure_pixel_size(
+            name, x=sc.scalar(2.0, unit='mm'), y=sc.scalar(500.0, unit='um')
+        )
+
+    @staticmethod
+    def add_view(instrument: Instrument, source_names: list[str]):
+        return instrument.add_logical_view(
+            name='view', title='View', description='', source_names=source_names
+        )
+
+    def test_without_pixel_size_the_area_is_unknown(
+        self, instrument: Instrument
+    ) -> None:
+        assert instrument.get_pixel_area('det') is None
+
+    def test_area_is_in_square_millimetres(self, instrument: Instrument) -> None:
+        self.configure(instrument)
+
+        assert sc.identical(
+            instrument.get_pixel_area('det'), sc.scalar(1.0, unit='mm**2')
+        )
+
+    def test_area_of_a_fixed_downsampled_pixel_covers_its_block(
+        self, instrument: Instrument
+    ) -> None:
+        instrument.configure_detector(
+            'det',
+            detector_number=sc.arange('detector_number', 1, 3 * 40 * 60 + 1).fold(
+                dim='detector_number', sizes={'panel': 3, 'y': 40, 'x': 60}
+            ),
+        )
+        instrument.configure_detector_downsampling('det', resolution={'y': 10, 'x': 20})
+        self.configure(instrument)
+
+        # 4x3 blocks of 1 mm² pixels; the panels are kept.
+        assert sc.identical(
+            instrument.get_pixel_area('det'), sc.scalar(12.0, unit='mm**2')
+        )
+
+    def test_area_of_an_inferred_downsampled_pixel_is_at_the_largest_readout(
+        self, instrument: Instrument
+    ) -> None:
+        instrument.configure_detector(
+            'det',
+            detector_number=sc.arange('detector_number', 1024 * 1024).fold(
+                dim='detector_number', sizes={'y': 1024, 'x': 1024}
+            ),
+        )
+        instrument.configure_detector_downsampling(
+            'det', resolution=512, max_source_resolution=4096
+        )
+        self.configure(instrument)
+
+        # The size is that of the 4096 grid, whatever the file records.
+        assert sc.identical(
+            instrument.get_pixel_area('det'), sc.scalar(64.0, unit='mm**2')
+        )
+
+    def test_rejects_unknown_detector(self, instrument: Instrument) -> None:
+        with pytest.raises(ValueError, match='not in declared detector_names'):
+            self.configure(instrument, 'nope')
+
+    @pytest.mark.parametrize(
+        'size',
+        [
+            sc.scalar(1.0, unit='s'),
+            sc.scalar(1.0),
+            sc.scalar(1.0, unit='mm**2'),
+            sc.scalar(0.0, unit='mm'),
+            sc.array(dims=['x'], values=[1.0], unit='mm'),
+        ],
+    )
+    def test_rejects_a_size_that_is_not_a_positive_scalar_length(
+        self, instrument: Instrument, size: sc.Variable
+    ) -> None:
+        with pytest.raises(ValueError, match='positive scalar length'):
+            instrument.configure_pixel_size('det', x=size, y=sc.scalar(1, unit='mm'))
+
+    def test_rejects_a_size_configured_after_a_view_of_the_detector(
+        self, instrument: Instrument
+    ) -> None:
+        self.add_view(instrument, ['det'])
+
+        with pytest.raises(ValueError, match='before registering logical views'):
+            self.configure(instrument)
+
+    def test_view_of_sources_with_pixel_size_weights_by_area(
+        self, instrument: Instrument
+    ) -> None:
+        from ess.livedata.workflows.detector_view_specs import PixelWeightingFields
+
+        self.configure(instrument, 'det')
+        self.configure(instrument, 'other')
+        spec = self.add_view(instrument, ['det', 'other']).spec
+
+        assert instrument.get_logical_view('view').per_area
+        assert issubclass(spec.params, PixelWeightingFields)
+        template = spec.get_output_template('roi_total_in_range')
+        assert template.coords['detector_area'].unit == 'mm**2'
+        assert 'detector_pixels' not in template.coords
+
+    def test_view_of_sources_without_pixel_size_has_no_pixel_weighting(
+        self, instrument: Instrument
+    ) -> None:
+        spec = self.add_view(instrument, ['det']).spec
+
+        assert not instrument.get_logical_view('view').per_area
+        assert 'pixel_weighting' not in spec.params.model_fields
+        template = spec.get_output_template('roi_total_in_range')
+        assert 'detector_pixels' in template.coords
+        assert 'detector_area' not in template.coords
+
+    def test_view_mixing_sources_with_and_without_pixel_size_is_rejected(
+        self, instrument: Instrument
+    ) -> None:
+        self.configure(instrument, 'det')
+
+        with pytest.raises(ValueError, match='mixes sources'):
+            self.add_view(instrument, ['det', 'other'])
+
+    @pytest.mark.parametrize(
+        'reduction_dim', [None, 'y', ['x', 'y']], ids=['none', 'other', 'list']
+    )
+    def test_view_with_depth_dims_outside_its_reduction_dims_is_rejected(
+        self, instrument: Instrument, reduction_dim: str | list[str] | None
+    ) -> None:
+        with pytest.raises(ValueError, match='not among its reduction dims'):
+            instrument.add_logical_view(
+                name='view',
+                title='View',
+                description='',
+                source_names=['det'],
+                reduction_dim=reduction_dim,
+                depth_dims=('panel',),
+            )

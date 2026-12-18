@@ -24,6 +24,7 @@ from ..detector_view_specs import (
     DetectorViewOutputs,
     DetectorViewOutputsBase,
     DetectorViewParamsBase,
+    PixelWeightingFields,
 )
 from ..lut_context import detector_lookup_table
 from ..stream_processor_workflow import StreamProcessorWorkflow
@@ -41,6 +42,7 @@ from .types import (
     DetectorImage,
     GeometricViewConfig,
     LogicalViewConfig,
+    PixelArea,
     ROICountsInRange,
     ROIPolygonReadback,
     ROIPolygonRequest,
@@ -161,10 +163,23 @@ class DetectorViewFactory:
         # Configure detector data source (EmptyDetector)
         self._data_source.configure_workflow(workflow, source_name)
 
-        workflow[UsePixelWeighting] = params.pixel_weighting.enabled
+        config = self._get_config(source_name)
+        # Only params of views whose image pixels need weighting offer it, see
+        # make_detector_view_params.
+        weighted = isinstance(config, GeometricViewConfig) or (
+            config.pixel_area is not None
+        )
+        if weighted and not isinstance(params, PixelWeightingFields):
+            raise TypeError(
+                f"The view of {source_name} weights its image pixels, but its params "
+                f"{type(params).__name__} lack the pixel weighting option; build "
+                "them with make_detector_view_params."
+            )
+        workflow[UsePixelWeighting] = (
+            isinstance(params, PixelWeightingFields) and params.pixel_weighting.enabled
+        )
 
         # Add projection based on config type
-        config = self._get_config(source_name)
         match config:
             case GeometricViewConfig():
                 add_geometric_projection(
@@ -192,7 +207,15 @@ class DetectorViewFactory:
                     transform=bound_transform,
                     reduction_dim=config.reduction_dim,
                     reverse_dims=config.reverse_dims(source_name),
+                    depth_dims=config.depth_dims,
                 )
+                if config.pixel_area is not None:
+                    if (area := config.pixel_area(source_name)) is None:
+                        raise ValueError(
+                            f"View weights by detector area, but {source_name} "
+                            "has no pixel size."
+                        )
+                    workflow[PixelArea] = PixelArea(area)
                 roi_support = config.roi_support
 
         # Build target keys - conditionally include ROI outputs

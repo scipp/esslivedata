@@ -223,10 +223,31 @@ class TestRateNormalizationParams:
 
 
 class TestDetectorPixelMixin:
-    def test_option_hidden_for_output_without_template(self):
+    def test_options_hidden_for_output_without_template(self):
         assert PlotParams1d.hidden_pixel_fields(None) == {
-            'normalization.per_detector_pixel'
+            'normalization.per_detector_pixel',
+            'normalization.per_unit_area',
         }
+
+    @pytest.mark.parametrize(
+        ('coord', 'offered'),
+        [
+            ('detector_pixels', 'normalization.per_detector_pixel'),
+            ('detector_area', 'normalization.per_unit_area'),
+        ],
+    )
+    def test_offers_only_the_option_of_the_templates_roi_size_coord(
+        self, coord: str, offered: str
+    ):
+        template = sc.DataArray(
+            sc.zeros(dims=['roi'], shape=[0], unit='counts'),
+            coords={coord: sc.array(dims=['roi'], values=[])},
+        )
+        hidden = PlotParams1d.hidden_pixel_fields(template)
+        assert hidden == {
+            'normalization.per_detector_pixel',
+            'normalization.per_unit_area',
+        } - {offered}
 
 
 def _spectral_range_coords() -> dict[str, sc.Variable]:
