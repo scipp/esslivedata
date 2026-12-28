@@ -9,6 +9,7 @@ from typing import Any
 import holoviews as hv
 import numpy as np
 import pytest
+from bokeh.document import Document
 from bokeh.models import CustomJSHover, CustomJSTickFormatter, DatetimeAxis, HoverTool
 from holoviews.streams import Pipe
 
@@ -77,8 +78,9 @@ def _overlay(data: int) -> hv.Overlay:
 
 
 def _hover_formatters(fig: Any) -> list[Any]:
+    """Formatter BokehJS picks for the time field, by its spelling in the tooltip."""
     return [
-        hover.formatters['@{time}']
+        hover.formatters[dict(hover.tooltips)['time'].removesuffix('{%F %T}')]
         for hover in fig.toolbar.tools
         if isinstance(hover, HoverTool)
     ]
@@ -97,7 +99,7 @@ class TestFacilityTimeHook:
 
     @pytest.mark.parametrize('callback', [_single, _overlay])
     def test_updates_keep_the_installed_models(self, callback):
-        """HoloViews resets hover formatters on update; no new model per update.
+        """HoloViews resets the hover tooltips on update; no new model per update.
 
         BokehJS never frees replaced models, so a new one per update would grow
         browser memory for as long as the session is open.
@@ -111,6 +113,20 @@ class TestFacilityTimeHook:
 
         assert fig.xaxis[0].formatter is tick
         assert all(a is b for a, b in zip(_hover_formatters(fig), hovers, strict=True))
+
+    @pytest.mark.parametrize('callback', [_single, _overlay])
+    def test_updates_do_not_change_the_model_graph(self, callback, monkeypatch):
+        """Bokeh would walk all models of the session, on every data update."""
+        fig, pipe = _render(callback)
+        doc = Document()
+        doc.add_root(fig)
+        changes = []
+        monkeypatch.setattr(doc.models, 'invalidate', lambda: changes.append(1))
+
+        pipe.send(5)
+        pipe.send(7)
+
+        assert changes == []
 
     def test_numeric_axis_and_hover_are_left_alone(self):
         dmap = hv.DynamicMap(

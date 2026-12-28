@@ -3080,7 +3080,8 @@ class TestOverlay1DPlotterHistory:
         pipe.send(plotter.get_cached_state())
 
         (hover,) = fig.select(type=HoverTool)
-        assert isinstance(hover.formatters['@{time}'], CustomJSHover)
+        assert any(text.startswith('@time{') for _, text in hover.tooltips)
+        assert isinstance(hover.formatters['@time'], CustomJSHover)
 
     def test_axis_stays_datetime_when_first_frame_has_no_roi(self, plotter, data_key):
         fig, pipe = _render(plotter, {data_key: _roi_history(rois=())})

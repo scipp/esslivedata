@@ -102,13 +102,36 @@ return `${{dateOf(p)}} ${{p.hour}}:${{p.minute}}:${{p.second}} ${{p.timeZoneName
 
 _FORMATTER_ARGS = {'tz': FACILITY_TIMEZONE_NAME}
 
-# Attribute holding a hover tool's formatter. HoloViews resets the formatters of
-# datetime fields to ``'datetime'`` on every update, so the hook re-installs one
-# on every update; a new model each time would pile up in the browser, where
-# BokehJS never frees replaced models. Bokeh does not serialize ``_``-prefixed
-# attributes. Kept on the tool rather than in a module-level cache, which would
-# keep a session's Document alive after the session is dropped.
-_HOVER_FORMATTER_ATTR = '_facility_time_formatter'
+
+def _install_hover_formatter(hover: Any) -> None:
+    """Format the ``'datetime'`` fields of a hover tool in the facility timezone.
+
+    HoloViews sets ``formatters['@{name}'] = 'datetime'`` and the tooltip
+    ``@{name}{%F %T}`` on every update. Replacing that entry would change it twice
+    per update, and Bokeh walks the session's whole document whenever a property
+    that holds a model changes. The entry is therefore left as is, which makes
+    HoloViews' write a no-op. The formatter goes under ``@name``, which BokehJS
+    treats as a different key for the same column, and the tooltip is pointed at it.
+    HoloViews column names are identifiers, so they need no braces.
+    """
+    from bokeh.models import CustomJSHover
+
+    if not isinstance(hover.tooltips, list):
+        return
+    fields = {
+        key: f'@{key[2:-1]}'
+        for key, value in hover.formatters.items()
+        if value == 'datetime' and key.startswith('@{')
+    }
+    if missing := [new for new in fields.values() if new not in hover.formatters]:
+        formatter = CustomJSHover(args=_FORMATTER_ARGS, code=_HOVER_JS)
+        hover.formatters = {**hover.formatters, **dict.fromkeys(missing, formatter)}
+    tooltips = []
+    for label, text in hover.tooltips:
+        for key, new in fields.items():
+            text = text.replace(f'{key}{{', f'{new}{{')
+        tooltips.append((label, text))
+    hover.tooltips = tooltips
 
 
 def facility_time_hook(plot: Any, element: Any) -> None:
@@ -126,12 +149,7 @@ def facility_time_hook(plot: Any, element: Any) -> None:
     (6 h ticks read 01:00, 07:00, ... in winter). The labels are correct.
     """
     del element
-    from bokeh.models import (
-        CustomJSHover,
-        CustomJSTickFormatter,
-        DatetimeAxis,
-        HoverTool,
-    )
+    from bokeh.models import CustomJSTickFormatter, DatetimeAxis, HoverTool
 
     figure = plot.state
     for axis in (*figure.xaxis, *figure.yaxis):
@@ -143,14 +161,5 @@ def facility_time_hook(plot: Any, element: Any) -> None:
     # leaf element on every update, and ``select`` walks the whole model graph,
     # which costs O(leaves^2) per update.
     for hover in figure.toolbar.tools:
-        if not isinstance(hover, HoverTool) or 'datetime' not in (
-            hover.formatters.values()
-        ):
-            continue
-        if (formatter := getattr(hover, _HOVER_FORMATTER_ATTR, None)) is None:
-            formatter = CustomJSHover(args=_FORMATTER_ARGS, code=_HOVER_JS)
-            setattr(hover, _HOVER_FORMATTER_ATTR, formatter)
-        hover.formatters = {
-            field: formatter if value == 'datetime' else value
-            for field, value in hover.formatters.items()
-        }
+        if isinstance(hover, HoverTool) and 'datetime' in hover.formatters.values():
+            _install_hover_formatter(hover)
