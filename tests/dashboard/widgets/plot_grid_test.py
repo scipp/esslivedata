@@ -434,6 +434,60 @@ class TestPlotRemoval:
         assert is_cell_occupied(grid, 1, 1)
 
 
+class TestBatch:
+    @pytest.fixture
+    def updates(self, grid_2x2) -> list:
+        updates: list = []
+        grid_2x2.panel.param.watch(updates.append, 'objects')
+        return updates
+
+    @pytest.fixture
+    def grid_2x2(self) -> PlotGrid:
+        return make_grid(2, 2, FakeCallback(), [])
+
+    @staticmethod
+    def _at(row: int, col: int, *, col_span: int = 1) -> CellGeometry:
+        return CellGeometry(row=row, col=col, row_span=1, col_span=col_span)
+
+    def test_several_changes_are_one_update(self, grid_2x2, updates):
+        wide, small = pn.Column(), pn.Column()
+
+        with grid_2x2.batch():
+            grid_2x2.insert_widget_at(self._at(0, 0, col_span=2), wide)
+            grid_2x2.insert_widget_at(self._at(1, 0), small)
+            assert updates == []
+
+        assert len(updates) == 1
+        objects = grid_2x2.panel.objects
+        assert objects[0, 0, 1, 2] is wide
+        assert objects[1, 0, 2, 1] is small
+        assert set(objects) == {(0, 0, 1, 2), (1, 0, 2, 1), (1, 1, 2, 2)}
+
+    def test_single_change_is_one_update(self, grid_2x2, updates):
+        grid_2x2.insert_widget_at(self._at(0, 0), pn.Column())
+
+        assert len(updates) == 1
+
+    def test_batch_without_changes_is_no_update(self, grid_2x2, updates):
+        with grid_2x2.batch():
+            pass
+
+        assert updates == []
+
+    def test_changes_before_a_failure_are_shown(self, grid_2x2):
+        widget = pn.Column()
+
+        def insert_then_fail() -> None:
+            with grid_2x2.batch():
+                grid_2x2.insert_widget_at(self._at(0, 0), widget)
+                raise RuntimeError('later cell')
+
+        with pytest.raises(RuntimeError, match='later cell'):
+            insert_then_fail()
+
+        assert grid_2x2.panel.objects[0, 0, 1, 1] is widget
+
+
 class TestOverlapPrevention:
     def test_cannot_select_overlapping_region(
         self, mock_callback: FakeCallback, mock_plot: hv.DynamicMap

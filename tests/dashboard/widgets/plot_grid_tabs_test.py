@@ -2749,6 +2749,72 @@ class TestLayoutModeShapeChange:
         assert (4.0, 5.0, 6.0) in displayed_columns()
 
 
+class TestGridUpdates:
+    """A pass shows all its cell changes with one update of the rendered grid.
+
+    Panel and Bokeh walk the whole document on every update of a grid, so one
+    update per cell made a workflow restart take seconds.
+    """
+
+    @pytest.fixture
+    def rendered(self, plot_orchestrator, plot_grid_tabs):
+        """A shown 1x3 grid with two cells; returns ids and children updates."""
+        grid_id = plot_orchestrator.add_grid(title='G', nrows=1, ncols=3)
+        cell_ids = [
+            _add_static_cell(
+                plot_orchestrator,
+                grid_id,
+                CellGeometry(row=0, col=col, row_span=1, col_span=1),
+            )
+            for col in range(2)
+        ]
+        _tick(plot_grid_tabs)
+        root = plot_grid_tabs.tabs.get_root(Document())
+        _show_grid(plot_grid_tabs, grid_id)
+        updates = []
+        root.tabs[root.active].child.on_change(
+            'children', lambda attr, old, new: updates.append(new)
+        )
+        return grid_id, cell_ids, updates
+
+    def test_rebuilding_several_cells_updates_the_grid_once(
+        self, plot_orchestrator, plot_grid_tabs, rendered
+    ):
+        _, cell_ids, updates = rendered
+
+        for cell_id in cell_ids:
+            plot_orchestrator.set_cell_title(cell_id, 'Renamed')
+        _tick(plot_grid_tabs)
+
+        assert len(updates) == 1
+        assert len(updates[0]) == 3
+
+    def test_adding_and_removing_cells_updates_the_grid_once(
+        self, plot_orchestrator, plot_grid_tabs, rendered
+    ):
+        grid_id, cell_ids, updates = rendered
+
+        plot_orchestrator.remove_cell(cell_ids[0])
+        _add_static_cell(
+            plot_orchestrator,
+            grid_id,
+            CellGeometry(row=0, col=2, row_span=1, col_span=1),
+        )
+        _tick(plot_grid_tabs)
+
+        assert len(updates) == 1
+        assert len(updates[0]) == 3
+
+    def test_pass_without_cell_changes_leaves_the_grid_alone(
+        self, plot_grid_tabs, rendered
+    ):
+        *_, updates = rendered
+
+        _tick(plot_grid_tabs)
+
+        assert updates == []
+
+
 class TestOrphanSweep:
     """The poll's sweep of cells that vanished from topology."""
 

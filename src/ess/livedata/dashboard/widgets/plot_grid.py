@@ -2,7 +2,8 @@
 # Copyright (c) 2025 Scipp contributors (https://github.com/scipp)
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -240,15 +241,39 @@ class PlotGrid:
             sizing_mode='stretch_both', name='PlotGrid', min_height=600
         )
 
+        # The grid's content while a batch of cell changes is open, else None
+        self._edited: dict[tuple[int, int, int, int], Any] | None = None
+
         # Initialize empty cells
         self._initialize_empty_cells()
 
+    @contextmanager
+    def batch(self) -> Iterator[None]:
+        """Apply all cell changes made inside as a single update of the grid.
+
+        On every update of a rendered ``GridSpec``, Panel walks the session's whole
+        document and Bokeh recomputes its model graph. A pass that replaces every
+        cell must therefore not update the grid once per cell: that takes time
+        proportional to the number of cells squared.
+
+        The changes are applied even if the block raises: cells replaced before the
+        failure are already disposed, so their replacements have to be shown.
+        """
+        if self._edited is not None:
+            yield
+            return
+        self._edited = dict(self._grid.objects)
+        try:
+            yield
+        finally:
+            edited, self._edited = self._edited, None
+            if edited != self._grid.objects:
+                with pn.io.hold():
+                    self._grid.objects = edited
+
     def _initialize_empty_cells(self) -> None:
         """Populate the grid with empty clickable cells."""
-        with pn.io.hold():
-            for row in range(self._nrows):
-                for col in range(self._ncols):
-                    self._grid[row, col] = self._create_empty_cell(row, col)
+        self._restore_empty_cells_in_region(0, 0, self._nrows, self._ncols)
 
     def _create_empty_cell(
         self,
@@ -416,34 +441,37 @@ class PlotGrid:
     def _delete_cells_in_region(
         self, row: int, col: int, row_span: int, col_span: int
     ) -> None:
-        """Delete all cells in the specified region from the grid."""
+        """Delete every cell overlapping the region. Only inside :meth:`batch`."""
+        for key in list(self._edited):
+            top, left, bottom, right = key
+            if (
+                top < row + row_span
+                and row < bottom
+                and left < col + col_span
+                and col < right
+            ):
+                del self._edited[key]
         for r in range(row, row + row_span):
             for c in range(col, col + col_span):
-                # Clean up button reference
                 self._cell_buttons.pop((r, c), None)
-                try:
-                    del self._grid[r, c]
-                except (KeyError, IndexError, TypeError):
-                    # Cell might not exist (spanned widgets) or grid state issue
-                    pass
 
     def _insert_widget_into_grid(
         self, row: int, col: int, row_span: int, col_span: int, widget: Any
     ) -> None:
         """Insert a widget into the grid at the specified region."""
-        with pn.io.hold():
+        with self.batch():
             self._delete_cells_in_region(row, col, row_span, col_span)
-            self._grid[row : row + row_span, col : col + col_span] = widget
+            self._edited[row, col, row + row_span, col + col_span] = widget
 
     def _restore_empty_cells_in_region(
         self, row: int, col: int, row_span: int, col_span: int
     ) -> None:
         """Restore empty cells in the specified region."""
-        with pn.io.hold():
+        with self.batch():
             self._delete_cells_in_region(row, col, row_span, col_span)
             for r in range(row, row + row_span):
                 for c in range(col, col + col_span):
-                    self._grid[r, c] = self._create_empty_cell(r, c)
+                    self._edited[r, c, r + 1, c + 1] = self._create_empty_cell(r, c)
 
     def insert_widget_at(self, geometry: CellGeometry, widget: Any) -> None:
         """

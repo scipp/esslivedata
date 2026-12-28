@@ -20,7 +20,9 @@ comments at the enforcement sites carry the details.
 - **Batching**: every update touching more than one widget runs inside
   ``batched_update()`` / ``pn.io.hold()`` — the poll pass via
   ``SessionUpdater``, tab switches via ``_BatchedTabs``, tab rebuilds via
-  ``_reconcile_grid_tabs``.
+  ``_reconcile_grid_tabs``. Neither covers the walk over the whole document
+  that Panel does per update of a ``GridSpec``; the pass therefore collects its
+  cell changes into one update per grid (``_batched_grids``).
 - **Tabs assigned, never popped**: a topology change assigns all grid tabs in
   one ``objects`` update, so a grid that stays keeps its Bokeh models. Popping
   and re-appending makes Panel clean up every grid, which then rebuilds all
@@ -61,7 +63,8 @@ comments at the enforcement sites carry the details.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from typing import NamedTuple
 
 import panel as pn
@@ -1066,6 +1069,19 @@ class PlotGridTabs:
         widget = self._build_cell(cell_id, cell, grid_id, portrait=portrait)
         self._grid_widgets[grid_id].insert_widget_at(cell.geometry, widget.view)
 
+    @contextmanager
+    def _batched_grids(self) -> Iterator[None]:
+        """Show the cell changes made inside with one update per grid.
+
+        See :meth:`PlotGrid.batch`. An overview section shows one cell at a time,
+        so it has nothing to batch.
+        """
+        with ExitStack() as stack:
+            for section in self._grid_widgets.values():
+                if isinstance(section, PlotGrid):
+                    stack.enter_context(section.batch())
+            yield
+
     def _build_cell(
         self,
         cell_id: CellId,
@@ -1456,39 +1472,40 @@ class PlotGridTabs:
         # merely disabled grid still exists in topology and is kept so its
         # widget (and state) survives a re-enable. Remove the widget from its
         # grid (if the grid still exists) and dispose it.
-        for cell_id in list(self._cells):
-            cell_widget = self._cells[cell_id]
-            grid_config = self._orchestrator.peek_grid(cell_widget.grid_id)
-            if grid_config is not None and cell_id in grid_config.cells:
-                continue
-            del self._cells[cell_id]
-            # The widget is disposed below, which severs the window's pane
-            # along with the grid cell's; nothing is left to repair.
-            self._popouts.close(cell_id)
-            plot_grid = self._grid_widgets.get(cell_widget.grid_id)
-            if plot_grid is not None:
-                plot_grid.remove_widget_at(cell_widget.geometry)
-            cell_widget.dispose()
-
-        # Then build the plans whose inputs differ from what the applied
-        # widget was built from. Built and inserted synchronously: the pass
-        # holds the document lock, so a pn.state.execute here would run
-        # inline anyway rather than defer. The build samples its inputs again
-        # (see _build_cell), so a transition landing between plan and build is
-        # recorded honestly. A build that fails renders the failure instead of
-        # raising (see CellWidget), so one broken cell costs one cell.
         rebuilt = False
-        for cell_id, plan in plans.items():
-            applied = self._cells.get(cell_id)
-            if applied is not None and applied.build_inputs == plan.inputs:
-                continue
-            self._insert_cell(
-                cell_id,
-                grids[plan.grid_id].cells[cell_id],
-                plan.grid_id,
-                portrait=plan.inputs.portrait,
-            )
-            rebuilt = True
+        with self._batched_grids():
+            for cell_id in list(self._cells):
+                cell_widget = self._cells[cell_id]
+                grid_config = self._orchestrator.peek_grid(cell_widget.grid_id)
+                if grid_config is not None and cell_id in grid_config.cells:
+                    continue
+                del self._cells[cell_id]
+                # The widget is disposed below, which severs the window's pane
+                # along with the grid cell's; nothing is left to repair.
+                self._popouts.close(cell_id)
+                plot_grid = self._grid_widgets.get(cell_widget.grid_id)
+                if plot_grid is not None:
+                    plot_grid.remove_widget_at(cell_widget.geometry)
+                cell_widget.dispose()
+
+            # Then build the plans whose inputs differ from what the applied
+            # widget was built from. Built and inserted synchronously: the pass
+            # holds the document lock, so a pn.state.execute here would run
+            # inline anyway rather than defer. The build samples its inputs again
+            # (see _build_cell), so a transition landing between plan and build is
+            # recorded honestly. A build that fails renders the failure instead of
+            # raising (see CellWidget), so one broken cell costs one cell.
+            for cell_id, plan in plans.items():
+                applied = self._cells.get(cell_id)
+                if applied is not None and applied.build_inputs == plan.inputs:
+                    continue
+                self._insert_cell(
+                    cell_id,
+                    grids[plan.grid_id].cells[cell_id],
+                    plan.grid_id,
+                    portrait=plan.inputs.portrait,
+                )
+                rebuilt = True
 
         # Sample the per-layer time bounds driving the titlebar freshness pill
         # (merged) and the per-layer time-range panes. Bounds are read from the
