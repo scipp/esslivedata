@@ -1213,6 +1213,86 @@ class TestGridTabsKeepModels:
         assert [panel.title for panel in root.tabs[static:]] == expected
 
 
+class TestHiddenTabsStayInDocument:
+    """The last grid stays in the document while a tab without plots is shown.
+
+    Taking it out makes the browser discard its views and build them again on
+    return, although the server still has the models. Two grids are never kept:
+    the browser lays out hidden ones too, on every change of the structure.
+    """
+
+    WORKFLOWS, MANAGE = 0, 1
+
+    @pytest.fixture
+    def grids(self, plot_orchestrator, plot_grid_tabs) -> dict[str, GridId]:
+        grids = {
+            title: plot_orchestrator.add_grid(title=title, nrows=1, ncols=1)
+            for title in ('A', 'B')
+        }
+        for grid_id in grids.values():
+            _add_static_cell(plot_orchestrator, grid_id, _GEO)
+        _tick(plot_grid_tabs)
+        return grids
+
+    @pytest.fixture
+    def root(self, plot_grid_tabs, grids):
+        return plot_grid_tabs.tabs.get_root(Document())
+
+    @staticmethod
+    def _in_document(root) -> set[str]:
+        return {tab.title for tab in root.tabs if not isinstance(tab.child, Spacer)}
+
+    def test_tab_never_shown_has_no_content(self, root):
+        assert self._in_document(root) == {'Workflows'}
+
+    def test_grid_stays_while_static_tabs_are_shown(self, plot_grid_tabs, grids, root):
+        _show_grid(plot_grid_tabs, grids['A'])
+        child = root.tabs[root.active].child
+
+        plot_grid_tabs.tabs.active = self.WORKFLOWS
+        plot_grid_tabs.tabs.active = self.MANAGE
+        assert child in [tab.child for tab in root.tabs]
+
+        tabs_before = list(root.tabs)
+        _show_grid(plot_grid_tabs, grids['A'])
+        assert root.tabs == tabs_before
+        assert root.tabs[root.active].child is child
+
+    @pytest.mark.parametrize('via_static_tab', [False, True])
+    def test_opening_another_grid_takes_the_previous_one_out(
+        self, plot_grid_tabs, grids, root, via_static_tab
+    ):
+        _show_grid(plot_grid_tabs, grids['A'])
+        if via_static_tab:
+            plot_grid_tabs.tabs.active = self.WORKFLOWS
+
+        _show_grid(plot_grid_tabs, grids['B'])
+
+        assert self._in_document(root) == {'Workflows', 'B'}
+
+    def test_grid_that_left_the_document_returns_with_its_models(
+        self, plot_grid_tabs, grids, root
+    ):
+        _show_grid(plot_grid_tabs, grids['A'])
+        child = root.tabs[root.active].child
+        _show_grid(plot_grid_tabs, grids['B'])
+
+        _show_grid(plot_grid_tabs, grids['A'])
+
+        assert root.tabs[root.active].child is child
+
+    def test_removed_grid_leaves_the_document(
+        self, plot_orchestrator, plot_grid_tabs, grids, root
+    ):
+        _show_grid(plot_grid_tabs, grids['A'])
+        plot_grid_tabs.tabs.active = self.WORKFLOWS
+
+        plot_orchestrator.remove_grid(grids['A'])
+        _tick(plot_grid_tabs)
+
+        assert self._in_document(root) == {'Workflows'}
+
+
 _TAB_LOSSES = {
     'removed': lambda orch, grid_id: orch.remove_grid(grid_id),
     'disabled': lambda orch, grid_id: orch.set_grid_enabled(grid_id, enabled=False),
@@ -1352,13 +1432,13 @@ class TestGridTabsMaterializeOnlyTheShownOne:
         return deferred_tick_tabs
 
     @pytest.fixture
-    def sent_with_content(self, plot_orchestrator, plot_grid_tabs):
+    def built_later(self, plot_orchestrator, plot_grid_tabs):
         """Grids W (disabled), X, A, B, Y with A shown; records built tabs.
 
         Returns the grid ids and the titles of the tabs that any later update
-        of the rendered tab strip carries with content, not as the placeholder
-        ``dynamic=True`` puts in for a hidden tab. A tab whose models are
-        reused counts too, so the shown one is in the set.
+        of the rendered tab strip carries with new content. Not counted are the
+        placeholder ``dynamic=True`` puts in for a tab, and content that was
+        there before: the shown tab and those kept since they were last shown.
 
         This sees every update only because the test runs without the
         ``hold(doc)`` that wraps the pass in production: Bokeh's ``combine``
@@ -1377,28 +1457,31 @@ class TestGridTabsMaterializeOnlyTheShownOne:
         _tick(plot_grid_tabs)
         assert plot_grid_tabs._get_active_grid_id() == ids['A']
 
-        sent: set[str] = set()
+        before = [tab.child for tab in root.tabs]
+        built: set[str] = set()
         root.on_change(
             'tabs',
-            lambda attr, old, new: sent.update(
-                tab.title for tab in new if not isinstance(tab.child, Spacer)
+            lambda attr, old, new: built.update(
+                tab.title
+                for tab in new
+                if not isinstance(tab.child, Spacer) and tab.child not in before
             ),
         )
-        return ids, sent
+        return ids, built
 
     @pytest.mark.parametrize(
         'change', _SHIFTS_BEFORE_ACTIVE.values(), ids=_SHIFTS_BEFORE_ACTIVE
     )
     def test_shift_in_front_of_the_shown_grid_builds_no_other(
-        self, plot_orchestrator, plot_grid_tabs, sent_with_content, change
+        self, plot_orchestrator, plot_grid_tabs, built_later, change
     ):
-        ids, sent = sent_with_content
+        ids, built = built_later
 
         change(plot_orchestrator, ids)
         _tick(plot_grid_tabs)
 
         assert plot_grid_tabs._get_active_grid_id() == ids['A']
-        assert sent <= {'A'}
+        assert not built
 
     def test_index_past_the_old_last_tab(self, plot_orchestrator, plot_grid_tabs):
         """Re-enabling a grid in front of the shown last one grows the index."""

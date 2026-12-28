@@ -862,9 +862,9 @@ def test_renaming_a_popped_out_cell_leaves_its_window_where_it_was():
 def test_popped_out_plot_stays_live_across_tabs_and_sleeps_when_minimized():
     """A pop-out is a live second view, and costs nothing while it shows none.
 
-    Switching tabs is the interesting case: ``dynamic=True`` tears down the
-    hidden grid's Bokeh models, so the window is then the *only* plot in the
-    document -- and the poll loop must still be feeding it. Minimizing it must
+    Switching tabs is the interesting case: the hidden grid gets no data, so the
+    window is then the *only* live plot in the document -- and the poll loop
+    must still be feeding it. Minimizing it must
     stop that feed, or popping out many cells and minimizing the windows would
     pin every one of those cells live for nothing on screen.
     """

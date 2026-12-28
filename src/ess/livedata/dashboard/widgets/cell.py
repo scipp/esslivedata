@@ -18,13 +18,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from html import escape, unescape
 from typing import TYPE_CHECKING
 
 import holoviews as hv
 import panel as pn
 import structlog
-from panel.models import HTML
 
 from ess.livedata.config.workflow_spec import WorkflowId, WorkflowSpec
 
@@ -49,6 +47,7 @@ from ..plots import (
 )
 from ..save_filename import build_save_filename_from_cell, make_save_filename_hook
 from ..session_layer import SessionLayer
+from .live_markup import LiveMarkup
 from .plot_grid import GridCellStyles
 from .plot_widgets import (
     create_cell_titlebar,
@@ -149,36 +148,6 @@ def format_stopped_html() -> str:
 def format_error_html() -> str:
     """Red "error" pill for a failed layer; details live in the layer tooltip."""
     return _pill_html(StatusPill.ERROR, 'error')
-
-
-class LiveMarkup:
-    """Markup rewritten on every data frame, such as the freshness pill.
-
-    Owns a Panel ``HTML`` model, wrapped in :attr:`pane` for layouts, and writes
-    its ``text`` directly. Both obvious alternatives cost far more per write,
-    paid per cell per frame in every session:
-
-    - ``pn.pane.HTML``: Panel recomputes all of the pane's model properties
-      (stylesheets, theme) on every ``.object`` write, ~0.5 ms against ~0.02 ms.
-    - Bokeh's ``Div``: its browser view re-renders on every change and then
-      re-lays out the whole layout it sits in, every figure of the grid
-      included. Panel's ``HTML`` view only replaces its inner HTML.
-
-    The model expects HTML-escaped text, which :attr:`html` takes care of.
-    Panel passes a wrapped model through as is, so layout options go on the model.
-    """
-
-    def __init__(self, **layout: object) -> None:
-        self._model = HTML(text='', **layout)
-        self.pane = pn.pane.Bokeh(self._model)
-
-    @property
-    def html(self) -> str:
-        return unescape(self._model.text)
-
-    @html.setter
-    def html(self, html: str) -> None:
-        self._model.text = escape(html)
 
 
 def create_freshness_markup() -> LiveMarkup:

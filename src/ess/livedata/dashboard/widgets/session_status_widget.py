@@ -11,6 +11,7 @@ import panel as pn
 
 from ess.livedata.dashboard.session_registry import SessionId, SessionRegistry
 
+from .live_markup import LiveMarkup
 from .styles import Colors, StatusColors
 
 
@@ -85,7 +86,7 @@ class SessionStatusRow:
             height=SessionUIConstants.ROW_HEIGHT,
             margin=SessionUIConstants.STANDARD_MARGIN,
         )
-        self._heartbeat_pane = pn.pane.HTML(
+        self._heartbeat = LiveMarkup(
             width=SessionUIConstants.HEARTBEAT_WIDTH,
             height=SessionUIConstants.ROW_HEIGHT,
             margin=SessionUIConstants.STANDARD_MARGIN,
@@ -94,7 +95,7 @@ class SessionStatusRow:
         self._panel = pn.Row(
             self._session_id_pane,
             self._status_pane,
-            self._heartbeat_pane,
+            self._heartbeat.pane,
             styles={"border-bottom": f"1px solid {Colors.BORDER}"},
             sizing_mode="stretch_width",
         )
@@ -144,7 +145,7 @@ class SessionStatusRow:
 
         # Last heartbeat
         heartbeat_text = _format_heartbeat_age(seconds_since_heartbeat)
-        self._heartbeat_pane.object = f"<span>{heartbeat_text}</span>"
+        self._heartbeat.html = f"<span>{heartbeat_text}</span>"
 
     @property
     def panel(self) -> pn.Row:

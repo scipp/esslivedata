@@ -15,6 +15,7 @@ from ess.livedata.core.timestamp import Timestamp
 from ess.livedata.dashboard.service_registry import ServiceRegistry
 
 from .buttons import ButtonStyles, create_tool_button
+from .live_markup import LiveMarkup
 from .styles import Colors, StatusColors
 
 
@@ -153,7 +154,7 @@ class WorkerStatusRow:
         is_stale: bool,
         last_seen_seconds_ago: float | None = None,
     ) -> None:
-        # Create stable pane references
+        # Create stable pane references. The last three change with every heartbeat.
         self._service_pane = pn.pane.HTML(
             width=WorkerUIConstants.SERVICE_WIDTH,
             margin=WorkerUIConstants.STANDARD_MARGIN,
@@ -170,11 +171,11 @@ class WorkerStatusRow:
             width=WorkerUIConstants.VERSION_WIDTH,
             margin=WorkerUIConstants.STANDARD_MARGIN,
         )
-        self._uptime_pane = pn.pane.HTML(
+        self._uptime = LiveMarkup(
             width=WorkerUIConstants.UPTIME_WIDTH,
             margin=WorkerUIConstants.STANDARD_MARGIN,
         )
-        self._stats_pane = pn.pane.HTML(
+        self._stats = LiveMarkup(
             width=WorkerUIConstants.STATS_WIDTH,
             margin=WorkerUIConstants.STANDARD_MARGIN,
         )
@@ -184,19 +185,18 @@ class WorkerStatusRow:
             self._worker_id_pane,
             self._status_pane,
             self._version_pane,
-            self._uptime_pane,
-            self._stats_pane,
+            self._uptime.pane,
+            self._stats.pane,
             sizing_mode="stretch_width",
             margin=0,
         )
-        self._details_pane = pn.pane.HTML(
-            "",
+        self._details = LiveMarkup(
             sizing_mode="stretch_width",
             margin=(0, 10, 2, 10),
         )
         self._panel = pn.Column(
             row,
-            self._details_pane,
+            self._details.pane,
             sizing_mode="stretch_width",
             styles={"border-bottom": f"1px solid {Colors.BORDER}"},
             margin=0,
@@ -264,19 +264,17 @@ class WorkerStatusRow:
             started_at = status.started_at
             uptime = self._calculate_uptime(started_at) if started_at else None
             time_text = f"Up: {_format_duration(uptime)}"
-        self._uptime_pane.object = f"<span>{time_text}</span>"
+        self._uptime.html = f"<span>{time_text}</span>"
 
         # Stats. ServiceRegistry preserves the last non-None stream_stats, so
         # status.stream_stats is the most recent known snapshot.
         jobs_text = f"Jobs: {status.active_job_count}"
         batch_text = f"Batch: {status.batch_interval_s:.0f}s"
         msgs_text = _format_stream_stats_summary(status.stream_stats)
-        self._stats_pane.object = (
-            f"<span>{jobs_text} | {msgs_text} | {batch_text}</span>"
-        )
+        self._stats.html = f"<span>{jobs_text} | {msgs_text} | {batch_text}</span>"
 
         # Full-width expandable stream details
-        self._details_pane.object = _format_stream_stats_details(status.stream_stats)
+        self._details.html = _format_stream_stats_details(status.stream_stats)
 
     def _calculate_uptime(self, started_at: Timestamp) -> float:
         """Calculate uptime in seconds from started_at timestamp."""

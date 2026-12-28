@@ -70,8 +70,11 @@ module docstrings.
 
 ## Model creation and visibility
 
-- `pn.Tabs(dynamic=True)` prevents Bokeh model creation for hidden tabs. It is the
-  preferred way to defer cost.
+- `pn.Tabs(dynamic=True)` prevents Bokeh model creation for tabs that were never
+  shown. It is the preferred way to defer cost.
+- The main tab strip (`_BatchedTabs`) keeps the static tabs and the last shown grid in
+  the document, so returning to that grid is cheap. It never keeps two grids: BokehJS
+  lays out hidden content too, on every structural change. Do not update hidden content.
 - `visible=False` only hides via CSS; all models are still created. Do not use it as
   a performance optimization; create the component lazily instead.
 - `dynamic=True` does not stop Python-side periodic callbacks. Use an `is_visible`
@@ -80,9 +83,10 @@ module docstrings.
   reveal latch, #1154). `dashboard/design.py` overrides the latch app-wide; a
   template built without `LivedataDesign` brings the bug back.
 - Markup rewritten on every data frame or tick (pills, ages, rates) uses
-  `LiveMarkup` (`widgets/cell.py`). A `pn.pane.HTML`/`Markdown` makes Panel
+  `LiveMarkup` (`widgets/live_markup.py`). A `pn.pane.HTML`/`Markdown` makes Panel
   recompute all of the pane's model properties on each changed `.object` (~0.5 ms
-  against ~0.02 ms). A Bokeh `Div` is cheap on the server, but each `.text` change
+  against ~0.02 ms), and the resent stylesheets re-lay out the whole page, hidden
+  tabs included. A Bokeh `Div` is cheap on the server, but each `.text` change
   re-lays out the whole layout in the browser, every figure of the grid included.
   Static or user-action-driven markup can stay an HTML pane. Equal-value writes are
   skipped either way, so `!=` guards are unnecessary.
@@ -162,8 +166,9 @@ hand a test a port literal.
 
 - Tabs are Bokeh `.bk-tab` divs with no hooks: navigate by text. Static tabs:
   **Workflows**, **System Status**, **Manage Plots**; the dummy fixture adds
-  **Detectors** and **Diagnostics**. With `dynamic=True` only the active tab's hooks
-  exist, so switch tabs before querying.
+  **Detectors** and **Diagnostics**. Hooks of a tab exist only once it was shown, so
+  switch tabs before querying. They can stay in the page, hidden, after leaving the
+  tab: assert on visibility (`:visible`), not on presence.
 - The sidebar starts collapsed; `--no-collapsed-sidebar` opens it.
 - Modals (gear, pencil, workflow config, plot wizard) render as `[role=dialog]`;
   dismiss with Escape or `.pnx-dialog-close`. Exception: the Manage Plots grid pencil

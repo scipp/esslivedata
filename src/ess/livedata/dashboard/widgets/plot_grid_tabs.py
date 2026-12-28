@@ -14,9 +14,15 @@ drop in a refactor and hard or impossible to cover with unit tests, so any
 change to this module must re-check the list; the inline ``IMPORTANT:``
 comments at the enforcement sites carry the details.
 
-- **Lazy tabs**: ``dynamic=True`` on the Tabs widget is what keeps hidden
-  grids from materializing Bokeh models; without it any content change
-  freezes the UI for seconds (enforced in ``__init__``).
+- **Lazy tabs**: ``dynamic=True`` on the Tabs widget is what keeps tabs that
+  were never shown from materializing Bokeh models; without it any content
+  change freezes the UI for seconds (enforced in ``__init__``). The static tabs
+  and the last grid stay in the document while hidden, so going to Workflows
+  and back does not rebuild the grid in the browser; two grids never do
+  (``_BatchedTabs``). Two rules follow: content must not be updated while
+  hidden, and markup rewritten periodically on a static tab must use
+  ``LiveMarkup``, because the layout pass that a ``pn.pane.HTML`` write causes
+  covers the hidden grid too.
 - **Batching**: every update touching more than one widget runs inside
   ``batched_update()`` / ``pn.io.hold()`` — the poll pass via
   ``SessionUpdater``, tab switches via ``_BatchedTabs``, tab rebuilds via
@@ -70,6 +76,7 @@ from typing import NamedTuple
 import panel as pn
 import param
 import structlog
+from bokeh.models import Spacer
 
 from ess.livedata.config.workflow_spec import WorkflowId, WorkflowSpec
 
@@ -243,7 +250,23 @@ if (tab !== undefined) {{
 
 
 class _BatchedTabs(pn.Tabs):
-    """Tabs subclass that batches Bokeh model updates on tab switch.
+    """Tabs that batch each switch, and keep the last grid in the page.
+
+    With ``dynamic=True``, Panel takes a tab out of the document when it is
+    hidden, so the browser discards all its views and builds and lays them out
+    again on the next reveal: ~0.5 s for a grid of plots. Panel does keep the
+    tab's models on the server, so here these tabs stay in the document, once
+    they were shown:
+
+    - The first ``n_light`` tabs, which hold no grid of plots. At most, the phone's
+      Plots tab holds one plot.
+    - The grid shown last, for as long as one of the light tabs is shown.
+
+    There are never two grids in the document. BokehJS lays out the whole page,
+    hidden tabs included, whenever a tab enters or leaves the document or a cell
+    is rebuilt. With one hidden grid, opening another took twice as long as
+    without, and with two hidden grids four times. Hiding them with CSS
+    (``display: none``, ``content-visibility: hidden``) does not avoid that.
 
     With ``dynamic=True``, switching tabs triggers a synchronous cascade
     (``_update_active`` → ``param.trigger('objects')`` → nested
@@ -266,6 +289,29 @@ class _BatchedTabs(pn.Tabs):
     # Declared so param treats the assignment as a known attribute rather than
     # warning about setting a non-parameter on a Parameterized.
     on_activate: Callable[[], None] | None = None
+
+    #: Number of leading tabs that hold no grid of plots.
+    n_light: int = 0
+
+    def _get_objects(self, model, old_objects, doc, root, comm=None):
+        panels = self._panels[root.ref['id']]
+        in_document = {
+            key: panel
+            for key, panel in panels.items()
+            if not isinstance(panel.child, Spacer)
+        }
+        new_models, old_models = super()._get_objects(
+            model, old_objects, doc, root, comm
+        )
+        n_kept = len(self) if self.active < self.n_light else self.n_light
+        for i, tab in enumerate(self.objects[:n_kept]):
+            panel = in_document.get(id(tab))
+            if i == self.active or panel is None:
+                continue
+            # Panel has just replaced it by a placeholder; undo that.
+            panels[id(tab)] = new_models[i] = panel
+            old_models.append(panel.child)
+        return new_models, old_models
 
     def _update_active(self, *events) -> None:
         with batched_update():
@@ -469,9 +515,9 @@ class PlotGridTabs:
         # renders ALL tabs simultaneously, causing severe UI lag (3-5 seconds) when
         # any tab content changes (e.g., updating grid preview). We even observe causes
         # of near-total UI freezes when there are many active plots. With dynamic=True,
-        # only the visible tab is rendered; hidden tabs are rendered on-demand when
-        # selected. _BatchedTabs wraps each tab switch in hold+freeze so the
-        # resulting model-graph updates are dispatched in a single batch.
+        # a tab is rendered on-demand when first selected. _BatchedTabs keeps
+        # some hidden tabs in the document, and wraps each tab switch in hold+freeze
+        # so the resulting model-graph updates are dispatched in a single batch.
         self._tabs = _BatchedTabs(
             sizing_mode='stretch_both',
             dynamic=True,
@@ -512,6 +558,7 @@ class PlotGridTabs:
 
         # Store static tabs count for use as offset in grid tab index calculations
         self._static_tabs_count = len(self._tabs)
+        self._tabs.n_light = self._static_tabs_count
         self._plots_tab_index = self._static_tabs_count - 1 if phone else None
 
         # Build grid tabs from current topology and record the version so the
@@ -1278,9 +1325,9 @@ class PlotGridTabs:
            renders, gated per grid on a new data-burst frame for *that* grid
            (or a tab switch), so one burst repaints in one frame and a frame
            for a pop-out's grid cannot push the visible grid's half-built
-           burst. Hidden tabs have no materialized Bokeh models
-           (``dynamic=True``); their presenters keep their dirty flag and the
-           tab switch's own tick sends the latest cached state. It runs ahead
+           burst. Hidden tabs get no data, although they may still be in the
+           document; their presenters keep their dirty flag and the tab
+           switch's own pass sends the latest cached state. It runs ahead
            of the widget surgery below, which cannot then stand between a
            frame and the session's layers (#1276).
         4. *Act*: cells that left the topology are disposed; materialized

@@ -41,6 +41,7 @@ from .configuration_widget import ConfigurationModal
 from .confirmation_modal import ConfirmationModal
 from .derived_devices_overview import DerivedDevicesOverview
 from .icons import get_icon
+from .live_markup import LiveMarkup
 from .styles import Colors, ErrorBox, HoverColors, StatusColors, WarningBox
 
 if TYPE_CHECKING:
@@ -290,7 +291,7 @@ class WorkflowStatusWidget:
         # References to updatable elements (avoid full rebuild on status/expand update)
         self._status_badge: pn.pane.HTML | None = None
         self._status_dots: pn.pane.HTML | None = None
-        self._timing_html: pn.pane.HTML | None = None
+        self._timing: LiveMarkup | None = None
         self._expand_btn: pn.widgets.Button | None = None
         self._header: pn.Row | None = None
         self._body: pn.Column | None = None
@@ -390,11 +391,11 @@ class WorkflowStatusWidget:
             styles={'display': 'flex', 'align-items': 'center'},
         )
 
-        self._timing_html = pn.pane.HTML(
-            self._make_timing_html(timing_text),
+        self._timing = LiveMarkup(
             height=WorkflowWidgetStyles.HEADER_HEIGHT,
             styles={'display': 'flex', 'align-items': 'center'},
         )
+        self._timing.html = self._make_timing_html(timing_text)
 
         # Action buttons (only show when workflow is active)
         action_buttons = self._create_header_buttons()
@@ -407,7 +408,7 @@ class WorkflowStatusWidget:
             pn.Spacer(width=8),
             self._status_dots,
             pn.Spacer(width=12),
-            self._timing_html,
+            self._timing.pane,
             pn.Spacer(sizing_mode='stretch_width'),
             action_buttons,
             height=WorkflowWidgetStyles.HEADER_HEIGHT,
@@ -1211,10 +1212,8 @@ class WorkflowStatusWidget:
             if self._status_dots.object != new_dots:
                 self._status_dots.object = new_dots
 
-        if self._timing_html is not None:
-            new_timing = self._make_timing_html(timing_text)
-            if self._timing_html.object != new_timing:
-                self._timing_html.object = new_timing
+        if self._timing is not None:
+            self._timing.html = self._make_timing_html(timing_text)
 
     def panel(self) -> pn.Column:
         """Get the panel layout for this widget."""
