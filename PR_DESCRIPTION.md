@@ -1,4 +1,4 @@
-Returning from Workflows (or another static tab) to a plot grid freezes the browser for about 0.1 s instead of 0.7 s, and a workflow restart costs the dashboard server 40-50% less CPU time. Switching directly from one grid to another is not faster.
+Returning from Workflows (or another static tab) to a plot grid freezes the browser for about 0.1 s instead of 0.7 s, and a workflow restart costs the dashboard server 40-45% less CPU time. Switching directly from one grid to another is not faster.
 
 The three commits are independent fixes and can be reviewed one by one.
 
